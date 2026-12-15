@@ -63,10 +63,11 @@ pub fn read_artwork(session: &Session) -> Result<Option<String>> {
         Err(_) => return Ok(None),
     };
     let stream = thumb.OpenReadAsync()?.get()?;
-    let size = stream.Size()? as u32;
-    if size == 0 {
+    let size = stream.Size()?;
+    if size == 0 || size > 16 * 1024 * 1024 {
         return Ok(None);
     }
+    let size = size as u32;
     let reader = DataReader::CreateDataReader(&stream)?;
     reader.LoadAsync(size)?.get()?;
     let mut buf = vec![0u8; size as usize];
@@ -81,11 +82,72 @@ pub fn read_artwork(session: &Session) -> Result<Option<String>> {
     Ok(Some(format!("data:{mime};base64,{b64}")))
 }
 
-/// action: "toggle" | "next" | "previous"
+/// Keep WinRT subscriptions on the watcher thread. Callbacks only wake it.
+/// A bounded queue coalesces bursts of related timeline and playback events.
+pub struct Changes {
+    tx: std::sync::mpsc::SyncSender<()>,
+    rx: std::sync::mpsc::Receiver<()>,
+    manager: Option<Manager>,
+    session: Option<Session>,
+    disconnect_manager: Vec<Box<dyn FnOnce()>>,
+    disconnect_session: Vec<Box<dyn FnOnce()>>,
+}
+
+impl Changes {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        Self { tx, rx, manager: None, session: None, disconnect_manager: vec![], disconnect_session: vec![] }
+    }
+
+    pub fn subscribe(&mut self, manager: Option<&Manager>, session: Option<&Session>) {
+        use windows::Foundation::TypedEventHandler;
+        macro_rules! watch {
+            ($owner:expr, $list:expr, $add:ident, $remove:ident) => {{
+                let tx = self.tx.clone();
+                let handler = TypedEventHandler::new(move |_, _| {
+                    let _ = tx.try_send(());
+                    Ok(())
+                });
+                if let Ok(token) = $owner.$add(&handler) {
+                    let source = $owner.clone();
+                    $list.push(Box::new(move || { let _ = source.$remove(token); }));
+                }
+            }};
+        }
+        if self.manager.as_ref() != manager {
+            for off in self.disconnect_manager.drain(..) { off(); }
+            self.manager = manager.cloned();
+            if let Some(m) = manager {
+                watch!(m, self.disconnect_manager, CurrentSessionChanged, RemoveCurrentSessionChanged);
+                watch!(m, self.disconnect_manager, SessionsChanged, RemoveSessionsChanged);
+            }
+        }
+        if self.session.as_ref() != session {
+            for off in self.disconnect_session.drain(..) { off(); }
+            self.session = session.cloned();
+            if let Some(s) = session {
+                watch!(s, self.disconnect_session, MediaPropertiesChanged, RemoveMediaPropertiesChanged);
+                watch!(s, self.disconnect_session, PlaybackInfoChanged, RemovePlaybackInfoChanged);
+                watch!(s, self.disconnect_session, TimelinePropertiesChanged, RemoveTimelinePropertiesChanged);
+            }
+        }
+    }
+
+    pub fn wait(&self, millis: u64) -> bool {
+        use std::time::Duration;
+        if self.rx.recv_timeout(Duration::from_millis(millis)).is_err() { return false; }
+        std::thread::sleep(Duration::from_millis(65));
+        let _ = self.rx.try_recv();
+        true
+    }
+}
+
+/// action: "toggle" | "pause" | "next" | "previous"
 pub fn control(action: &str) -> Result<bool> {
     let session = manager()?.GetCurrentSession()?;
     let op = match action {
         "toggle" => session.TryTogglePlayPauseAsync()?,
+        "pause" => session.TryPauseAsync()?,
         "next" => session.TrySkipNextAsync()?,
         "previous" => session.TrySkipPreviousAsync()?,
         _ => return Ok(false),

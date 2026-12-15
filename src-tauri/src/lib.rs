@@ -1,6 +1,9 @@
 mod audio;
+mod credentials;
+mod diagnostics;
 mod ingclock;
 mod lyrics;
+mod lyric_request;
 mod media;
 mod spotify;
 #[cfg(windows)]
@@ -15,8 +18,11 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, 
 #[derive(Default)]
 struct AppState {
     snapshot: Mutex<Snapshot>,
+    lyrics: lyric_request::SharedLyrics,
     spotify: Mutex<Option<Tokens>>,
     tokens_path: Mutex<PathBuf>,
+    session_change: tokio::sync::Mutex<()>,
+    storage_warning: Mutex<Option<String>>,
     /// 用户自己填的 Spotify Client ID，没填为 None（用自带的）
     client_id: Mutex<Option<String>>,
     client_path: Mutex<PathBuf>,
@@ -84,14 +90,16 @@ fn do_control(_action: &str) -> Result<bool, String> {
 
 #[tauri::command]
 async fn fetch_lyrics(
+    state: State<'_, AppState>,
     title: String,
     artist: String,
     album: String,
     duration_ms: i64,
 ) -> Result<Option<lyrics::LyricsResult>, String> {
-    lyrics::fetch(&title, &artist, &album, duration_ms)
-        .await
-        .map_err(|e| e.to_string())
+    let key = lyric_request::Key::Track(title.clone(), artist.clone(), album.clone(), duration_ms);
+    state.lyrics.get(key, || async {
+        lyrics::fetch(&title, &artist, &album, duration_ms).await.map_err(|e| e.to_string())
+    }).await
 }
 
 /// 锁定后桌面歌词窗口鼠标穿透，只能从主窗口解锁
@@ -161,6 +169,7 @@ fn set_light_response(value: u8) {
 /// 第一次显示时才创建窗口（所以是异步命令：Windows 上不能在同步命令里建窗口）
 #[tauri::command]
 async fn island_set(app: AppHandle, visible: bool, locked: bool) -> Result<bool, String> {
+    let _guard = WINDOW_LIFETIME.lock().unwrap_or_else(|e| e.into_inner());
     let win = if visible { Some(ensure_window(&app, "island")?) } else { app.get_webview_window("island") };
     if let Some(win) = &win {
         win.set_ignore_cursor_events(locked).map_err(|e| e.to_string())?;
@@ -182,6 +191,7 @@ async fn island_set(app: AppHandle, visible: bool, locked: bool) -> Result<bool,
 /// 聊天模式窗口显示 / 隐藏。第一次显示时才创建
 #[tauri::command]
 async fn chat_set(app: AppHandle, visible: bool) -> Result<(), String> {
+    let _guard = WINDOW_LIFETIME.lock().unwrap_or_else(|e| e.into_inner());
     if visible {
         let win = ensure_window(&app, "chat")?;
         win.show().map_err(|e| e.to_string())?;
@@ -284,6 +294,7 @@ async fn cache_size(app: AppHandle) -> u64 {
 /// 清理硬盘上的缓存。网页内核那部分是后台清的，清完发 "cache-cleared"
 #[tauri::command]
 async fn clear_cache(app: AppHandle) -> Result<(), String> {
+    app.state::<AppState>().lyrics.clear();
     let _ = std::fs::remove_file(update_installer_path());
     // 几个窗口共用一份网页数据，从主窗口清一次就行
     let win = app.get_webview_window("main").ok_or("找不到主窗口")?;
@@ -366,7 +377,8 @@ fn spotify_client_get(state: State<AppState>) -> ClientInfo {
 
 /// 设置或清除自己的 Client ID。换了应用以后旧的登录不能再用，顺便断开。
 #[tauri::command]
-fn spotify_client_set(app: AppHandle, state: State<AppState>, client_id: Option<String>) -> Result<AccountStatus, String> {
+async fn spotify_client_set(app: AppHandle, state: State<'_, AppState>, client_id: Option<String>) -> Result<AccountStatus, String> {
+    let _guard = state.session_change.lock().await;
     let id = client_id.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
     if let Some(id) = &id {
         if !spotify::client_id_valid(id) {
@@ -375,11 +387,13 @@ fn spotify_client_set(app: AppHandle, state: State<AppState>, client_id: Option<
     }
     let changed = *state.client_id.lock().unwrap() != id;
     let path = state.client_path.lock().unwrap().clone();
+    if changed {
+        credentials::delete_tokens(&state.tokens_path.lock().unwrap())?;
+    }
     spotify::save_client_id(&path, id.as_deref())?;
+    *state.storage_warning.lock().unwrap() = None;
     *state.client_id.lock().unwrap() = id;
     if changed {
-        let tokens_path = state.tokens_path.lock().unwrap().clone();
-        spotify::delete_tokens(&tokens_path);
         *state.spotify.lock().unwrap() = None;
         *state.spotify_expired.lock().unwrap() = false;
     }
@@ -407,8 +421,13 @@ async fn spotify_login(app: AppHandle) -> Result<AccountStatus, String> {
     let state = app.state::<AppState>();
     let client_id = state.client_id.lock().unwrap().clone().unwrap_or_else(|| spotify::CLIENT_ID.to_string());
     let tokens = spotify::login(&client_id).await?;
+    let _guard = state.session_change.lock().await;
+    if state.client_id.lock().unwrap().as_deref().unwrap_or(spotify::CLIENT_ID) != client_id {
+        return Err("Spotify 应用已更改，请重新连接".into());
+    }
     let path = state.tokens_path.lock().unwrap().clone();
-    spotify::save_tokens(&path, &tokens)?;
+    credentials::save_tokens(&path, &tokens)?;
+    *state.storage_warning.lock().unwrap() = None;
     *state.spotify.lock().unwrap() = Some(tokens);
     *state.spotify_expired.lock().unwrap() = false;
     let status = account_status(&state);
@@ -417,14 +436,21 @@ async fn spotify_login(app: AppHandle) -> Result<AccountStatus, String> {
 }
 
 #[tauri::command]
-fn spotify_logout(app: AppHandle, state: State<AppState>) -> AccountStatus {
+async fn spotify_logout(app: AppHandle, state: State<'_, AppState>) -> Result<AccountStatus, String> {
+    let _guard = state.session_change.lock().await;
     let path = state.tokens_path.lock().unwrap().clone();
-    spotify::delete_tokens(&path);
+    credentials::delete_tokens(&path)?;
+    *state.storage_warning.lock().unwrap() = None;
     *state.spotify.lock().unwrap() = None;
     *state.spotify_expired.lock().unwrap() = false;
     let status = account_status(&state);
     let _ = app.emit("spotify-account", status.clone());
-    status
+    Ok(status)
+}
+
+#[tauri::command]
+fn spotify_storage_warning(state: State<AppState>) -> Option<String> {
+    state.storage_warning.lock().unwrap().clone()
 }
 
 const EXPIRED_MSG: &str = "Spotify 登录已过期，请在设置里重新连接";
@@ -432,6 +458,7 @@ const EXPIRED_MSG: &str = "Spotify 登录已过期，请在设置里重新连接
 /// 拿一个有效的 access_token，需要时自动续期并保存
 async fn access_token(app: &AppHandle) -> Result<Option<String>, String> {
     let state = app.state::<AppState>();
+    let _guard = state.session_change.lock().await;
     let Some(mut tokens) = state.spotify.lock().unwrap().clone() else { return Ok(None) };
     if *state.spotify_expired.lock().unwrap() {
         return Err(EXPIRED_MSG.into());
@@ -439,8 +466,10 @@ async fn access_token(app: &AppHandle) -> Result<Option<String>, String> {
     match spotify::ensure_fresh(&mut tokens).await {
         Ok(true) => {
             let path = state.tokens_path.lock().unwrap().clone();
-            let _ = spotify::save_tokens(&path, &tokens);
             *state.spotify.lock().unwrap() = Some(tokens.clone());
+            let result = credentials::save_tokens(&path, &tokens);
+            *state.storage_warning.lock().unwrap() = result.err().map(String::from);
+            result?;
         }
         Ok(false) => {}
         Err(spotify::RefreshError::Expired) => {
@@ -525,8 +554,10 @@ async fn lyrics_options(title: String, artist: String, duration_ms: i64) -> lyri
 }
 
 #[tauri::command]
-async fn lyrics_by_id(source: String, id: String) -> Result<Option<lyrics::LyricsResult>, String> {
-    lyrics::fetch_by(&source, &id).await.map_err(|e| e.to_string())
+async fn lyrics_by_id(state: State<'_, AppState>, source: String, id: String) -> Result<Option<lyrics::LyricsResult>, String> {
+    state.lyrics.get(lyric_request::Key::Selected(source.clone(), id.clone()), || async {
+        lyrics::fetch_by(&source, &id).await.map_err(|e| e.to_string())
+    }).await
 }
 
 // ---------- 分享卡片：保存到"图片\ingfy" ----------
@@ -580,131 +611,43 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 
 // ---------- 更新 ----------
 //
-// 两种方式：
-// - 自动更新：读最新 Release 里的 latest.json（GitHub 打包时生成，带签名），用 Tauri 的更新插件下载、
-//   核对签名、静默安装、重启。签名的私钥在 GitHub 仓库的 Secrets 里，公钥在下面，和 ingwork 用的是同一对。
-// - 以前的方式：最新 Release 没有 latest.json（手动传的安装包）时，下载 .exe 安装程序交给用户装。
-
-const RELEASES_API: &str = "https://api.github.com/repos/Ingram5656/ingFY/releases/latest";
-const MANIFEST_URL: &str = "https://github.com/Ingram5656/ingFY/releases/latest/download/latest.json";
-/// 自动更新用的签名公钥（`pnpm tauri signer generate` 生成的 .pub 文件的内容）。公钥本来就是公开的
-const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0REZGNzgxNEU3OEQ3OUIKUldTYjEzaE9nZmZmQkRZSEM1WWxjeGxwVTFjSEYxUlhIalVZMWhRYXVWVG1mZWJVQUQ0YVloUVUK";
-
-/// 自动更新查到的新版本，等用户点"立即更新"
-#[derive(Default)]
-struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
-
-/// 用更新插件查 latest.json。查不到、没有新版本、出错都返回 None，交给以前的方式
-async fn check_seamless(app: &AppHandle, current: &str) -> Option<UpdateInfo> {
-    use tauri_plugin_updater::UpdaterExt;
-    let url = tauri::Url::parse(MANIFEST_URL).ok()?;
-    let updater = app.updater_builder().pubkey(UPDATER_PUBKEY).endpoints(vec![url]).ok()?.build().ok()?;
-    let update = updater.check().await.ok()??;
-    let info = UpdateInfo {
-        current: current.to_string(),
-        latest: update.version.clone(),
-        has_update: true,
-        installer_url: Some(update.download_url.to_string()),
-        page_url: Some(format!("https://github.com/Ingram5656/ingFY/releases/tag/v{}", update.version)),
-        notes: update.body.clone().unwrap_or_default(),
-    };
-    *app.state::<PendingUpdate>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
-    Some(info)
-}
-
+// The endpoint and public key live in tauri.conf.json. The renderer can
+// request a version, but never supplies a download URL or installer bytes.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateInfo {
     current: String,
     latest: String,
     has_update: bool,
-    /// 安装程序下载地址（*-setup.exe）
-    installer_url: Option<String>,
-    page_url: Option<String>,
-    notes: String,
 }
 
-fn version_tuple(v: &str) -> Vec<u64> {
-    v.trim_start_matches(|c: char| c == 'v' || c == 'V').split(|c: char| c == '.' || c == '-').map(|x| x.parse().unwrap_or(0)).take(3).collect()
+async fn signed_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    app.updater_builder().timeout(std::time::Duration::from_secs(30)).build()
+        .map_err(|_| "更新配置不可用".to_string())?
+        .check().await.map_err(|_| "无法读取签名更新清单，请稍后重试".to_string())
 }
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
-    if let Some(info) = check_seamless(&app, &current).await {
-        return Ok(info);
-    }
-    let client = reqwest::Client::builder()
-        .user_agent("ingfy-updater")
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client.get(RELEASES_API).send().await.map_err(|_| "连不上 GitHub，稍后再试".to_string())?;
-    if resp.status().as_u16() == 404 {
-        return Ok(UpdateInfo { current: current.clone(), latest: current, has_update: false, installer_url: None, page_url: None, notes: String::new() });
-    }
-    if !resp.status().is_success() {
-        return Err(format!("检查更新失败（GitHub 返回 {}）", resp.status().as_u16()));
-    }
-    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let latest = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("").trim_start_matches(|c: char| c == 'v' || c == 'V').to_string();
-    let installer_url = v
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .and_then(|xs| {
-            xs.iter().find_map(|x| {
-                let name = x.get("name")?.as_str()?.to_lowercase();
-                if name.ends_with("-setup.exe") || name.ends_with(".exe") {
-                    x.get("browser_download_url")?.as_str().map(str::to_string)
-                } else {
-                    None
-                }
-            })
-        });
+    let pending = signed_update(&app).await?;
     Ok(UpdateInfo {
-        has_update: !latest.is_empty() && version_tuple(&latest) > version_tuple(&current),
-        current,
-        latest,
-        installer_url,
-        page_url: v.get("html_url").and_then(|x| x.as_str()).map(str::to_string),
-        notes: v.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        latest: pending.as_ref().map(|u| u.version.clone()).unwrap_or_else(|| current.clone()),
+        current, has_update: pending.is_some(),
     })
 }
 
-/// 下载安装程序到临时文件夹并运行，然后退出 ingfy（安装程序需要替换正在运行的文件）
 #[tauri::command]
-async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
-    // 自动更新查到的那一版：下载、核对签名、静默安装。装好后安装程序会把 ingfy 重新打开
-    let pending = app.state::<PendingUpdate>().0.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(update) = pending {
-        if update.download_url.as_str() == url {
-            let bytes = update.download(|_, _| {}, || {}).await.map_err(|_| "下载更新失败，检查一下网络".to_string())?;
-            update.install(bytes).map_err(|_| "新版本没装上，请到发布页手动下载".to_string())?;
-            app.restart();
-        }
-    }
-    if !url.starts_with("https://github.com/") && !url.starts_with("https://objects.githubusercontent.com/") {
-        return Err("更新地址不对".into());
-    }
-    let client = reqwest::Client::builder()
-        .user_agent("ingfy-updater")
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let bytes = client
-        .get(&url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| "下载更新失败，检查一下网络".to_string())?
-        .bytes()
-        .await
-        .map_err(|e| e.to_string())?;
-    let path = update_installer_path();
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    std::process::Command::new(&path).spawn().map_err(|e| format!("无法启动安装程序：{e}"))?;
-    app.exit(0);
-    Ok(())
+async fn install_update(app: AppHandle, version: String) -> Result<(), String> {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = INSTALLING.try_lock().map_err(|_| "正在更新…".to_string())?;
+    let update = signed_update(&app).await?
+        .filter(|u| u.version == version && u.download_url.scheme() == "https")
+        .ok_or_else(|| "版本已变更，请重新检查更新".to_string())?;
+    update.download_and_install(|_, _| {}, || {}).await
+        .map_err(|_| "下载、签名验证或安装失败，更新已中止".to_string())?;
+    app.restart()
 }
 
 // ---------- 托盘、快捷键、窗口 ----------
@@ -717,13 +660,37 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+// Serialize show/hide with expiry. Never acquire this lock in a UI callback.
+static WINDOW_LIFETIME: Mutex<()> = Mutex::new(());
+
+fn reap_hidden_windows(app: AppHandle) {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(move || {
+        let mut hidden = [None; 3];
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            for (i, label) in ["desktop", "island", "chat"].iter().enumerate() {
+                let _guard = WINDOW_LIFETIME.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(w) = app.get_webview_window(label) else { hidden[i] = None; continue };
+                if w.is_visible().unwrap_or(true) {
+                    hidden[i] = None;
+                    continue;
+                }
+                if hidden[i].get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120)
+                    && w.destroy().is_ok()
+                {
+                    app.state::<audio::Consumers>().set(label, false);
+                    hidden[i] = None;
+                }
+            }
+        }
+    });
+}
+
 /// 桌面歌词和灵动岛的窗口启动时不建（配置里 create 是 false），第一次用到才按配置建出来，
 /// 没开这两个功能时就少两个网页进程。
 /// 注意：Windows 上不能在同步命令或事件回调里建窗口（会卡死），要在异步命令或单独的线程里调用
 fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
-    // 同一时间只建一个，免得连按两下快捷键建出两个同名窗口
-    static BUILDING: Mutex<()> = Mutex::new(());
-    let _guard = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(win) = app.get_webview_window(label) {
         return Ok(win);
     }
@@ -754,6 +721,7 @@ fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
 
 /// 显示 / 隐藏桌面歌词，并通知主窗口同步按钮。显示时窗口还没建就先建
 fn show_desktop(app: &AppHandle, visible: bool) -> Result<(), String> {
+    let _guard = WINDOW_LIFETIME.lock().unwrap_or_else(|e| e.into_inner());
     if visible {
         ensure_window(app, "desktop")?.show().map_err(|e| e.to_string())?;
     } else if let Some(win) = app.get_webview_window("desktop") {
@@ -990,13 +958,14 @@ fn setup_shortcuts(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// ---------- 后台线程：轮询 SMTC ----------
+// ---------- SMTC 事件监听和低频校准 ----------
 
 #[cfg(windows)]
 fn spawn_media_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         smtc::init_thread();
         let mut manager = None;
+        let mut wake = smtc::Changes::new();
         let mut last_now: Option<NowPlaying> = None;
         let mut artwork_key = String::new();
         let mut artwork_tries = 0u32;
@@ -1006,6 +975,7 @@ fn spawn_media_watcher(app: AppHandle) {
                 manager = smtc::manager().ok();
             }
             let session = manager.as_ref().and_then(smtc::current_session);
+            wake.subscribe(manager.as_ref(), session.as_ref());
             let now = session.as_ref().and_then(|s| smtc::read_now_playing(s).ok());
 
             // 换歌后取封面。Spotify 的封面有时晚几百毫秒才就绪，所以失败会重试几次。
@@ -1039,11 +1009,17 @@ fn spawn_media_watcher(app: AppHandle) {
                 last_now = now;
             }
 
-            // 拿不到会话时可能是管理器失效了，下一轮重建
-            if session.is_none() {
+            // Some players omit events. Recover with a slow watchdog and
+            // short retries only while the cover is still arriving.
+            let retry_art = last_now.is_some() && artwork_tries > 0 && artwork_tries < 8
+                && app.state::<AppState>().snapshot.lock().unwrap().artwork.as_ref()
+                    .is_none_or(|a| a.track_key != artwork_key);
+            let timeout = if retry_art { 380 } else if last_now.as_ref().is_some_and(|n| n.playing) {
+                1500
+            } else { 4000 };
+            if !wake.wait(timeout) && session.is_none() {
                 manager = None;
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
         }
     });
 }
@@ -1111,6 +1087,7 @@ fn spawn_island_watcher(app: AppHandle) {
             (st.visible, st.locked, st.last_move)
         };
         if !visible {
+            std::thread::sleep(std::time::Duration::from_millis(450));
             continue;
         }
         let Some(win) = app.get_webview_window("island") else { continue };
@@ -1157,6 +1134,7 @@ fn place_desktop_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    diagnostics::init();
     tauri::Builder::default()
         // 已经开着的时候再启动一次：不开第二个，直接把已有的主窗口叫出来
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
@@ -1167,9 +1145,12 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
-        .manage(PendingUpdate::default())
+        .manage(audio::Consumers::default())
         // 点主窗口的关闭按钮：缩到托盘继续运行（桌面歌词和快捷键都还在），从托盘菜单退出
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<audio::Consumers>().set(window.label(), false);
+            }
             // 灵动岛被拖动：记下时间，停下来后再判断要不要吸附顶边
             if window.label() == "island" {
                 if let tauri::WindowEvent::Moved(_) = event {
@@ -1206,6 +1187,10 @@ pub fn run() {
             media_seek,
             fetch_lyrics,
             spotify_status,
+            spotify_storage_warning,
+            diagnostics::report_fault,
+            diagnostics::backup_settings,
+            diagnostics::read_settings_backup,
             spotify_login,
             spotify_logout,
             spotify_liked,
@@ -1226,6 +1211,7 @@ pub fn run() {
             set_shortcuts,
             suspend_shortcuts,
             set_light_response,
+            audio::audio_demand,
             cache_size,
             clear_cache,
             lyrics_options,
@@ -1249,12 +1235,16 @@ pub fn run() {
             if let Ok(dir) = app.path().app_config_dir() {
                 let path = dir.join("spotify.json");
                 let state = app.state::<AppState>();
-                *state.spotify.lock().unwrap() = spotify::load_tokens(&path);
+                match credentials::load_tokens(&path) {
+                    Ok(saved) => *state.spotify.lock().unwrap() = saved,
+                    Err(msg) => *state.storage_warning.lock().unwrap() = Some(msg.into()),
+                }
                 *state.client_id.lock().unwrap() = spotify::load_client_id(&dir.join("spotify_client.txt"));
                 *state.client_path.lock().unwrap() = dir.join("spotify_client.txt");
                 *state.tokens_path.lock().unwrap() = path;
             }
             // 桌面歌词和灵动岛的窗口这里不建，第一次打开时才建（见 ensure_window）
+            reap_hidden_windows(handle.clone());
             spawn_island_watcher(handle.clone());
             // 告诉 ingclock 灵动岛开没开（开着时番茄显示在灵动岛上，ingclock 的小组件让位）
             ingclock::spawn_heartbeat(handle.clone());

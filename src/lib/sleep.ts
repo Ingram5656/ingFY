@@ -4,7 +4,8 @@ import { trackKey } from "./types";
 import { livePosition, mediaControl } from "./player";
 import { t } from "./i18n";
 
-export type SleepMode = "off" | 15 | 30 | 60 | "track";
+import { sleepAction, type SleepMode, type SleepTarget } from "./timing";
+export type { SleepMode } from "./timing";
 
 /** 最后这么多毫秒里拾音灯慢慢变暗 */
 export const SLEEP_FADE_MS = 20000;
@@ -19,13 +20,17 @@ export function useSleepTimer(now: NowPlaying | null) {
   const [tick, setTick] = useState(0);
   // 上一次到点是什么时候（助眠模式的环境音靠它知道"这次暂停是定时到点"，慢慢减弱）
   const [endedAt, setEndedAt] = useState(0);
-  const armedTrack = useRef("");
+  const target = useRef<SleepTarget>({ key: "", source: "", endsAt: 0 });
+  const last = useRef(0);
   const key = now?.title ? trackKey(now) : "";
 
   const start = (m: SleepMode) => {
+    if (m === "track" && !key) return;
+    const end = typeof m === "number" ? Date.now() + m * 60_000 : 0;
+    target.current = { key, source: now?.sourceApp ?? "", endsAt: end };
+    last.current = livePosition(now);
     setMode(m);
-    if (typeof m === "number") setEndsAt(Date.now() + m * 60_000);
-    armedTrack.current = m === "track" ? key : "";
+    setEndsAt(end);
   };
 
   // 开着的时候每秒看一次（"本首完"也靠它刷新剩余时间，不用跟着播放进度每帧重算）
@@ -36,20 +41,15 @@ export function useSleepTimer(now: NowPlaying | null) {
   }, [mode]);
 
   useEffect(() => {
-    if (typeof mode === "number" && Date.now() >= endsAt) {
-      if (now?.playing) void mediaControl("toggle");
-      setEndedAt(Date.now());
-      setMode("off");
-    }
-  }, [tick, mode, endsAt, now?.playing]);
-
-  // 本首完：换到下一首时立刻暂停
-  useEffect(() => {
-    if (mode !== "track" || !key || key === armedTrack.current) return;
-    void mediaControl("toggle");
-    setEndedAt(Date.now());
+    if (mode === "off") return;
+    const time = Date.now();
+    const action = sleepAction(mode, target.current, now, key, time, last.current);
+    if (now) last.current = livePosition(now, time);
+    if (action === "wait") return;
+    if (action === "pause") void mediaControl("pause");
+    setEndedAt(time);
     setMode("off");
-  }, [mode, key]);
+  }, [tick, mode, now, key]);
 
   let left: number | null = null;
   if (typeof mode === "number") left = Math.max(0, endsAt - Date.now());

@@ -39,7 +39,9 @@ Windows 上的动态歌词软件，液态玻璃风格。读取电脑上正在播
 - 可以只显示歌词、只显示专辑封面和信息，或者两个都关、只留拾音灯
 - 3 秒不动鼠标，上下栏自动收起；F11 或双击空白处无边框全屏
 - 键盘：空格播放暂停，← → 快退快进 5 秒，↑ ↓ 上一句 / 下一句
-- 背景：专辑流体、纯色渐变、专辑封面放大，或者用自己的图片、视频
+- 支持专辑流体、纯色渐变、放大的专辑封面、自选图片和视频。专辑配色会平滑过渡，可在「设置 → 背景」开启背景律动
+- 「设置 → 全屏歌词」可开关智能对比度和弹性滚动，选择系统字体或导入不超过 32 MB 的 TTF、OTF、WOFF、WOFF2 文件。字重可调范围为 100–900，实际效果取决于字体支持
+- 全屏滚动歌词只加载当前阅读位置附近最多 25 行，支持滚轮翻阅和点句跳转
 
 **唱片模式**
 - 转动的黑胶唱片，唱臂按真实几何摆动，进度越往后唱针越靠近中间
@@ -71,7 +73,7 @@ Windows 上的动态歌词软件，液态玻璃风格。读取电脑上正在播
 **助眠模式**
 - 整个画面变成一扇夜里的窗：窗外是城市夜景、山间或海边，也可以换成自己的图片或视频
 - 可以下雨：玻璃起雾、挂水珠，水滴往下流、拖出水线、把雾擦开一道；雨量从晴天到瓢泼大雨随意拖
-- 环境音：雨声、海浪、褐噪音、白噪音可以叠在一起，各自调音量；雨声跟着雨量走，音乐暂停就停，睡眠定时到点后慢慢减弱
+- 可叠加雨声、海浪、褐噪音、白噪音、鸟声、车声、风声，各自调音量。雨声跟着雨量走，音乐暂停就停，睡眠定时到点后慢慢减弱
 - 雨的角度可以调；可以打雷（闪电加雷声，两次之间至少隔 40 秒；晴天、音乐暂停时不打）
 - 三种窗框：无边框玻璃、木格窗、拱形窗
 - 开睡眠定时时会问要不要一起打开
@@ -189,7 +191,7 @@ Windows 上的动态歌词软件，液态玻璃风格。读取电脑上正在播
 **需要先安装：**
 - [Rust](https://rustup.rs)（安装时选默认的 MSVC 工具链）
 - Visual Studio 2022 的 **"使用 C++ 的桌面开发"** 工作负载（或单独的 Build Tools）
-- [Node.js](https://nodejs.org) 20 以上，然后 `npm install -g pnpm`
+- [Node.js](https://nodejs.org) 24（与测试环境一致），然后 `npm install -g pnpm`
 - WebView2（Windows 10 / 11 一般自带）
 
 **运行：**
@@ -199,6 +201,14 @@ git clone https://github.com/Ingram5656/ingFY.git
 cd ingFY
 pnpm install
 pnpm tauri dev
+```
+
+本地验证可在仓库根目录运行以下命令。先构建前端，再运行 Rust 测试。
+
+```sh
+pnpm test
+pnpm build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
 第一次要编译所有 Rust 依赖，需要几分钟，之后会快很多。如果 `pnpm install` 提示有依赖的构建脚本被忽略，运行一次 `pnpm approve-builds` 并允许 `esbuild`。
@@ -233,21 +243,19 @@ taskkill /IM ingfy.exe /F
    - `package.json` 的 `version`
    - `src-tauri/Cargo.toml` 的 `version`
    - `src-tauri/tauri.conf.json` 的 `version`
-2. 在 `CHANGELOG.md` 里把"未发布"的内容整理到新版本下，标题写成 `## [3.2.0] - 日期` 这样（GitHub 按这个取说明）。
+2. 在 `CHANGELOG.md` 里把"未发布"的内容整理到新版本下，标题写成 `## [4.0.0] - 日期` 这样（GitHub 按这个取说明）。
 3. 提交、推送，然后推一个标签：
 
    ```
-   git tag v3.2.0
-   git push origin v3.2.0
+   git tag v4.0.0
+   git push origin v4.0.0
    ```
 
 4. 十几分钟后 Releases 页面里会多一个草稿，附件里有安装包、`.sig` 签名文件和 `latest.json`。检查一遍，点 **Publish release**。
 
-软件启动时会查最新的 Release，有新版本时设置按钮上出现小红点，用户点"立即更新"：
-- 有 `latest.json`（按上面的方式发的版本）：后台下载、核对签名、安装、重新打开，不用自己点安装程序。
-- 没有（手动传的安装包）：下载 `.exe` 安装程序并打开。
+应用启动时通过 `latest.json` 检查新版本。用户点击「立即更新」后，后端再次检查目标版本并通过 Tauri 更新器下载、校验签名和安装。缺少更新清单或签名无效时会停止更新。
 
-**签名**：仓库的 Settings → Secrets and variables → Actions 里要有 `TAURI_SIGNING_PRIVATE_KEY`（私钥文件的内容）和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（密码），和 ingwork 用的是同一对。公钥写在 `src-tauri/src/lib.rs` 的 `UPDATER_PUBKEY` 和 `tauri.conf.json` 的 `plugins.updater.pubkey`。私钥丢了以后，老用户就收不到自动更新了，只能手动下载。
+在仓库的 Settings → Secrets and variables → Actions 中配置 `TAURI_SIGNING_PRIVATE_KEY`（私钥文件的内容）和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（密码）。对应公钥在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 中。请妥善备份私钥，旧版应用需要与内置公钥匹配的签名才能自动更新。
 
 自己电脑上用 `scripts\build-release.cmd` 打包不签名，不需要私钥。
 
@@ -304,7 +312,13 @@ public/ambient/            环境音文件（合成的，和 ing番茄钟是同�
 CHANGELOG.md               版本日志
 ```
 
-数据存放位置：设置、歌词偏移和自定义背景（图片、视频）在应用自己的浏览器存储里；Spotify 登录信息在 `%APPDATA%\com.nige.lyrics\spotify.json`；分享的图片在"图片\ingfy"。
+### 数据与恢复
+
+- 设置、歌词偏移、自定义背景和导入的字体保存在本机 WebView2 存储中。分享的图片保存在「图片\ingfy」。
+- 在「设置 → 通用」手动备份偏好设置到 `%APPDATA%\com.nige.lyrics\settings-backup.json`，再次备份会替换上一份。恢复前需要确认，随后窗口会重新加载。备份不包含登录信息、头像、图片、视频或字体文件。
+- 配置损坏时尝试读取上一次有效设置。界面加载失败时可重新加载或选择「用默认设置打开」，退出恢复模式后重新读取原来的设置。
+- 最近的本地异常记录在 `%LOCALAPPDATA%\com.nige.lyrics\logs\crash.log`，达到 256 KiB 后保留上一份。只记录时间、版本、异常类别和位置。
+- Spotify 刷新令牌保存在 Windows 凭据管理器，名称为 `com.nige.lyrics/Spotify`。首次升级会迁移原来的 `%APPDATA%\com.nige.lyrics\spotify.json`，确认写入成功后清理旧文件。
 
 ---
 

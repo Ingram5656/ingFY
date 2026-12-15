@@ -80,11 +80,35 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
    再整体等比缩放到窗口大小，所以各部分比例和位置始终不变。 */
 .fs { position: relative; height: 100%; overflow: hidden; background-color: var(--base, #1a1238); transition: background-color 1.2s ease; }
 .fs-blob { position: absolute; border-radius: 50%; filter: blur(140px) saturate(var(--vivid, 1)); pointer-events: none; transition: background 1.2s ease; }
+/* Registered colors interpolate through gradients as well as solid surfaces. */
+@property --c0 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --c1 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --c2 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --c3 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --c4 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --c5 { syntax: "<color>"; inherits: true; initial-value: #1a1238; }
+@property --accent { syntax: "<color>"; inherits: true; initial-value: #ff6f91; }
+@property --accent-soft { syntax: "<color>"; inherits: true; initial-value: #ff9bb3; }
+@media (prefers-reduced-motion: no-preference) {
+  :root { transition: --c0 1s ease, --c1 1s ease, --c2 1s ease, --c3 1s ease,
+    --c4 1s ease, --c5 1s ease, --accent 1s ease, --accent-soft 1s ease; }
+  .fs .fs-blob { transition: none; }
+  .backdrop-motion { transform: scale(calc(1 + var(--bass, 0) * .036)); transition: transform 300ms ease-out; }
+  .backdrop-motion[style*="--bass"] { transition-duration: 95ms; }
+  .backdrop-motion::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse at 35% 55%, var(--c0), transparent 72%);
+    opacity: calc(var(--bass, 0) * .19); transition: opacity 200ms ease-out; }
+}
+.backdrop-motion { position: absolute; inset: 0; pointer-events: none; }
+
 /* 其他背景：纯色渐变、自定义图片、专辑封面放大 */
 .fs-bg { position: absolute; inset: 0; background-size: cover; background-position: center; pointer-events: none; }
 .fs-bg--gradient { background: linear-gradient(135deg, color-mix(in srgb, var(--c1) 55%, color-mix(in srgb, var(--base, #1a1238) 70%, #000)), color-mix(in srgb, var(--c5) 60%, color-mix(in srgb, var(--base, #1a1238) 70%, #000)));
   filter: saturate(var(--vivid, 1)); transition: background 1.2s ease; }
 .fs-bg--image { inset: calc(-1 * var(--bg-blur, 0px)); filter: blur(var(--bg-blur, 0px)); }
+@keyframes reveal-cover { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .fs-bg--cover { animation: reveal-cover 1s ease both; }
+}
 .fs-bg--cover { inset: -80px; filter: blur(max(24px, var(--bg-blur, 0px))) saturate(var(--vivid, 1)); }
 /* 背景暗度：一层半透明黑 */
 /* 暗度层带一点底色的色调（默认底色下就是原来的深紫黑） */
@@ -137,7 +161,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   -webkit-mask-image: linear-gradient(transparent 0%, #000 14%, #000 82%, transparent 100%);
   mask-image: linear-gradient(transparent 0%, #000 14%, #000 82%, transparent 100%); }
 .scroller-track { position: absolute; left: 0; right: 0; top: 0;
-  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1); will-change: transform; }
+  will-change: transform; }
 .scroll-line { margin: 0; padding: 10px 0; font-size: calc(64px * var(--lyric-size, 1)); font-weight: 900; line-height: 1.18;
   transform-origin: 0 50%; overflow-wrap: anywhere;
   --k-sung: rgba(255,255,255, var(--alpha)); --k-rest: rgba(255,255,255, var(--alpha)); --line-on: 0;
@@ -160,7 +184,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .scroll-line.is-active .scroll-roma { color: rgba(255,255,255,0.66); }
 .scroll-roma + .scroll-trans { margin-top: 4px; }
 .fs-track .lyric-src { margin: 10px 0 0; font-size: 13px; color: rgba(255,255,255,0.4); }
-.scroller.is-manual .scroller-track { transition: transform 0.18s ease-out; }
+.scroller.is-manual .scroll-line:not(.is-active) { --alpha: 0.74 !important; --blur: 0px !important; }
 .scroll-line.is-active { --k-sung: var(--lyric-sung, #fff); --k-rest: rgba(255,255,255,0.32); --line-on: 1;
   filter: blur(0px) drop-shadow(0 0 16px color-mix(in srgb, var(--accent-soft) 55%, transparent)); }
 
@@ -287,7 +311,9 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* ===== 拾音灯 ===== */
 .lights { position: absolute; pointer-events: none; z-index: 1; opacity: var(--light-alpha, 0.85); filter: saturate(var(--vivid, 1)); }
-.light { display: block; animation: pulse 1s ease-in-out infinite alternate; }
+@property --c { syntax: "<color>"; inherits: true; initial-value: #ff6f91; }
+.light { display: block; animation: pulse 1s ease-in-out infinite alternate; transition: --c var(--palette-duration, 1s) ease; }
+@media (prefers-reduced-motion: reduce) { .light { --palette-duration: 0s; } }
 .lights.is-paused .light { animation-play-state: paused; }
 @keyframes pulse { from { transform: scaleY(0.5); opacity: 0.75; } to { transform: scaleY(1); opacity: 1; } }
 
@@ -355,9 +381,9 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   filter: drop-shadow(0 2px 6px rgba(20,10,50,0.8)) drop-shadow(0 0 14px color-mix(in srgb, var(--accent-soft) 50%, transparent)); }
 
 /* 实时模式：收到真实频谱后，停掉模拟动画，高度由 --lv（0~1）驱动 */
-.lights.is-live .light { animation: none !important; will-change: transform; transition: transform 60ms linear; }
+.lights.is-live .light { animation: none !important; will-change: transform; transition: transform 60ms linear, --c var(--palette-duration, 1s) ease; }
 /* 直方图用高度而不是缩放，LED 分格保持固定间距不被拉伸 */
-.lights--hist.is-live .light { height: calc(max(0.02, var(--lv, 0)) * 100%); transform: none; transition: height 60ms linear; }
+.lights--hist.is-live .light { height: calc(max(0.02, var(--lv, 0)) * 100%); transform: none; transition: height 60ms linear, --c var(--palette-duration, 1s) ease; }
 .lights--ring.is-live .light { height: 15cqw; transform: scaleY(max(0.15, var(--lv, 0))); }
 .lights--wave.is-live .light { height: 100%; transform: scaleY(max(0.04, var(--lv, 0))); }
 .dl-glow.is-live span { animation: none !important; height: 70px; transform-origin: 50% 100%;
@@ -1430,6 +1456,31 @@ html[data-window="chat"]:has(.chat--dark), html[data-window="chat"]:has(.chat--d
 .fs-lyrics::before { content: ""; position: absolute; z-index: -1; inset: -60px -40px -60px -80px; pointer-events: none; opacity: 0;
   background: radial-gradient(closest-side, rgba(8,3,26,0.66), rgba(8,3,26,0.42) 60%, transparent); transition: opacity 0.6s ease; }
 .fs.has-lights .fs-lyrics::before { opacity: 1; }
+.fs[data-bright-scene] :is(.fs-top .glass, .fs-bar.glass, .fs-full.glass, .fs-list.glass) {
+  background: linear-gradient(140deg, #343347bf, #262433a8);
+  box-shadow: inset 0 1px 0 #ffffff50, 0 12px 36px #1c182522;
+}
+.fs[data-bright-scene] .fs-track { color: #171828; }
+.fs[data-bright-scene] .fs-track :is(.artist,.album,.lyric-src) { color: #151726b8; }
+.fs[data-bright-scene] .fs-track :is(.title,.artist,.album,.lyric-src) { text-shadow: 0 1px 10px #fff9; }
+.fs[data-lyric-ink] .fs-lyrics::before { opacity: var(--lyric-veil); background: radial-gradient(ellipse closest-side, #090817 22%, #090817dd 68%, transparent 110%); }
+.fs[data-lyric-ink="dark"] .fs-lyrics::before { background: radial-gradient(ellipse closest-side, #fff 22%, #ffffffdd 68%, transparent 110%); }
+.fs[data-lyric-ink="dark"] .scroll-line:not(.is-active):hover { --alpha: .9 !important; }
+.fs[data-lyric-ink="dark"] .scroll-line { --k-sung: rgba(12,15,24,var(--alpha)); --k-rest: var(--k-sung); filter: blur(var(--blur)); }
+.fs[data-lyric-ink="dark"] .scroll-line.is-active { --k-sung: var(--contrast-sung,#111422); --k-rest: #11142270; filter: none; }
+.fs[data-lyric-ink="dark"] .scroll-line :is(.scroll-roma,.scroll-trans) { color: rgba(15,18,29,calc(var(--alpha) * .85)); }
+.fs[data-lyric-ink="dark"] .fs-lyrics :is(.hint,.plain) { color: #101424; }
+:is(.scroll-line,.dl-line,.isl-lyric,.chat-bub,.sleep-lyric,.font-sample,.fs-lyrics .plain) {
+  font-family: var(--lyric-font, inherit); font-weight: var(--lyric-weight, 900);
+}
+.st-cell.font-sample { font-family: var(--lyric-font); font-weight: var(--lyric-weight); font-size: 25px; overflow-wrap: anywhere; }
+.font-choice { flex: 1; min-width: 0; height: 42px; border-radius: 12px; padding: 0 10px;
+  border: 1px solid #ffffff40; background: #ffffff14; color: white; font: inherit; }
+.font-choice option { background: #211e30; color: white; }
+.recovery { display: flex; height: 100%; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 14px; background: #181729; color: white; }
+.exit-recovery { position: fixed; top: 6px; left: 50%; transform: translateX(-50%); z-index: 100; }
+.exit-recovery, .recovery button { color: inherit; border: 1px solid #ffffff50; border-radius: 20px; padding: 10px 18px; background: #ffffff18; }
 .mode-layer:has(.vinyl-menu) .vinyl-info { opacity: 0; pointer-events: none; }
 /* 没找到歌词时的"手动搜索"按钮 */
 .hint p { margin: 0; }

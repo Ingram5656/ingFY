@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { LightStyle } from "./Lights";
+import { FrameBudget } from "../lib/quality";
 import { onAudioLevels, windowActive } from "../lib/audio";
 import { usePositionRef } from "../lib/playhead";
 import { BRUSH, Scene3D, type SceneProps } from "../lib/scene3d";
@@ -21,6 +22,7 @@ interface Props {
   offset: number;
   duration: number;
   lyricScale: number;
+  font: string;
   sung: [number, number, number];
   /** 专辑封面（data URL），圆环、声波、直方图的 3D 里放在正中 */
   cover: string | null;
@@ -60,7 +62,7 @@ export function Lights3D(p: Props) {
 
   const sceneProps = (reduce: boolean): SceneProps => {
     const c = live.current;
-    return { style: c.style, palette: c.palette, base: c.base, alpha: c.alpha, thickness: c.thickness, playing: c.playing, reactive: c.reactive, on3d: c.on3d, reduce, lines: c.lines, duration: c.duration, lyricScale: c.lyricScale, sung: c.sung, cover: c.cover };
+    return { style: c.style, palette: c.palette, base: c.base, alpha: c.alpha, thickness: c.thickness, playing: c.playing, reactive: c.reactive, on3d: c.on3d, reduce, lines: c.lines, duration: c.duration, lyricScale: c.lyricScale, font: c.font, sung: c.sung, cover: c.cover };
   };
 
   useEffect(() => {
@@ -69,6 +71,7 @@ export function Lights3D(p: Props) {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const scene = new Scene3D(canvas, sceneProps(mq.matches), live.current.on3d ? lastK : 1);
     sceneRef.current = scene;
+    const budget = new FrameBudget();
     const fit = () => {
       const scale = Math.min(window.innerWidth / STAGE_W, window.innerHeight / STAGE_H);
       const w = window.innerWidth / scale;
@@ -77,24 +80,25 @@ export function Lights3D(p: Props) {
       canvas.style.top = `${-(h - STAGE_H) / 2}px`;
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
-      scene.resize(window.innerWidth, window.innerHeight, scale);
+      scene.resize(window.innerWidth, window.innerHeight, scale, budget.current.resolution);
     };
     fit();
     window.addEventListener("resize", fit);
-    const off = onAudioLevels((b) => scene.pushBands(b));
     let raf = 0;
     let flat = false;
     let lastDraw = 0;
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       // 窗口藏到托盘、最小化时不画
-      if (document.hidden || !windowActive()) return;
-      // 最多每秒 60 帧：高刷屏（144、165、240Hz）上不跟着屏幕刷新率多画两三倍
-      if (now - lastDraw < 15) return;
+      if (document.hidden || !windowActive()) { budget.reset(); return; }
+      if (now - lastDraw < budget.current.interval - 1.5) return;
+      if (now - lastDraw > 750) budget.reset();
       lastDraw = now;
+      const start = performance.now();
       const c = live.current;
       scene.props = sceneProps(mq.matches);
       scene.frame(now, positionRef.current + c.offset);
+      if (budget.record(now, performance.now() - start)) fit();
       lastK = scene.k;
       // 关掉 3D、镜头转回到位了：告诉外面可以换回 2D 的灯
       if (!c.on3d && scene.k <= 0 && !flat) {
@@ -105,15 +109,21 @@ export function Lights3D(p: Props) {
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
-      off();
       window.removeEventListener("resize", fit);
       if (!live.current.on3d) lastK = 0;
       sceneRef.current = null;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (p.reactive && p.playing) return onAudioLevels((b) => sceneRef.current?.pushBands(b));
+  }, [p.reactive, p.playing]);
+
   // 墨晕的歌词用毛笔字
-  const inkText = p.style === "ink" && p.on3d && p.lines ? p.lines.map((l) => l.text).join("") : "";
+  const inkText = useMemo(
+    () => p.style === "ink" && p.on3d && p.lines ? p.lines.map((l) => l.text).join("") : "",
+    [p.style, p.on3d, p.lines],
+  );
   useEffect(() => {
     if (inkText) ensureBrushFont(inkText);
   }, [inkText]);

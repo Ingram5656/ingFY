@@ -1,3 +1,4 @@
+import { useLyricFont } from "./fonts";
 import { REFIT_EVENT } from "../components/FitText";
 import { useEffect, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -28,6 +29,11 @@ export function withBase(s: Settings, kind: BackgroundKind, patch: Partial<BaseP
 }
 
 export interface Settings {
+  smartContrast: boolean;
+  lyricSpring: boolean;
+  backgroundBeat: boolean;
+  lyricFont: string;
+  lyricWeight: number;
   background: BackgroundKind;
   /**
    * 底色：色块之间、边角透出来的那层颜色，也决定暗度层和纯色渐变的色调。
@@ -162,6 +168,11 @@ export interface VinylPrefs {
 export type VinylLook = "classic" | "color" | "splatter" | "spots" | "split" | "swirl";
 
 export const DEFAULT_SETTINGS: Settings = {
+  smartContrast: true,
+  lyricSpring: true,
+  backgroundBeat: false,
+  lyricFont: "",
+  lyricWeight: 900,
   background: "fluid",
   baseColorMode: "default",
   baseColor: "#1A1238",
@@ -236,10 +247,55 @@ const KEY = "nige.settings";
 const IMAGE_KEY = "nige.bgImage";
 const SLEEP_IMAGE_KEY = "nige.sleepImage";
 
+const PREVIOUS = KEY + ".previous";
+const safe = (() => {
+  try { return sessionStorage.getItem("ingfy.safe") === "1"; } catch { return false; }
+})();
+
+export function decodeSettings(raw: string): Partial<Settings> {
+  const data = JSON.parse(raw);
+  if (!data || Array.isArray(data) || typeof data !== "object") throw new Error();
+  const allowed = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[];
+  for (const key of allowed) {
+    if (!(key in data)) continue;
+    const value = data[key];
+    if (value === null || typeof value !== typeof DEFAULT_SETTINGS[key] ||
+        Array.isArray(value) !== Array.isArray(DEFAULT_SETTINGS[key])) throw new Error();
+    if (typeof value === "number" && !Number.isFinite(value)) throw new Error();
+  }
+  const choices: Partial<Record<keyof Settings, readonly string[]>> = {
+    background: ["fluid", "gradient", "image", "video", "cover"],
+    viewMode: ["lyrics", "vinyl", "playlists", "albums"],
+    lightStyle: [...DEFAULT_SETTINGS.lightOrder, "tube"],
+    islandLightStyle: [...DEFAULT_SETTINGS.lightOrder, "tube"],
+    language: ["system", "zh", "en"],
+    sleepScene: ["city", "mountain", "sea", "custom", "video"],
+    sleepFrame: ["none", "wood", "arch"],
+    closeAction: ["ask", "tray", "quit"],
+    chatSplit: ["auto", "section", "duet", "alternate"],
+  };
+  for (const [key, options] of Object.entries(choices)) {
+    if (key in data && !options.includes(data[key])) throw new Error();
+  }
+  if (data.sleepAmbient && Object.values(data.sleepAmbient).some(v => typeof v !== "number" || !(v >= 0 && v <= 1))) throw new Error();
+  if (data.islandVinyl && Object.values(data.islandVinyl).some(v => typeof v !== "string")) throw new Error();
+  if (data.lightOrder && !data.lightOrder.every((s: unknown) => typeof s === "string")) throw new Error();
+  if (data.shortcuts && Object.values(data.shortcuts).some(v => typeof v !== "string")) throw new Error();
+  if (data.baseByBg && Object.values(data.baseByBg).some((v) => !v || typeof (v as BasePref).color !== "string")) throw new Error();
+  if (data.lyricWeight !== undefined && (data.lyricWeight < 100 || data.lyricWeight > 900)) throw new Error();
+  return Object.fromEntries(allowed.filter(k => k in data).map(k => [k, data[k]]));
+}
+
 function load(): Settings {
+  if (safe) return DEFAULT_SETTINGS;
   try {
-    const raw = localStorage.getItem(KEY);
-    const saved = raw ? (JSON.parse(raw) as Partial<Settings>) : {};
+    let saved: Partial<Settings>;
+    try {
+      saved = decodeSettings(localStorage.getItem(KEY) || "{}");
+    } catch {
+      void invoke("report_fault", { kind: "settings", line: 0, column: 0 }).catch(() => {});
+      saved = decodeSettings(localStorage.getItem(PREVIOUS) || "{}");
+    }
     // 兼容 0.1.0：当时灯效单独存在 lightStyle 里
     const legacy = localStorage.getItem("lightStyle") as LightStyle | null;
     const merged = { ...DEFAULT_SETTINGS, ...(legacy ? { lightStyle: legacy } : {}), ...saved };
@@ -326,6 +382,7 @@ export function useSettings(): [Settings, (patch: Partial<Settings>) => void] {
   const [settings, setSettings] = useState<Settings>(load);
 
   useEffect(() => {
+    if (safe) return;
     const un = listen<Settings>("settings-changed", (e) => setSettings(e.payload));
     return () => {
       un.then((u) => u());
@@ -335,12 +392,20 @@ export function useSettings(): [Settings, (patch: Partial<Settings>) => void] {
   const update = (patch: Partial<Settings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
+      if (safe) return next;
       try {
+        const previous = localStorage.getItem(KEY);
+        if (previous) {
+          try {
+            decodeSettings(previous);
+            localStorage.setItem(PREVIOUS, previous);
+          } catch { /* Keep the last valid backup if the active profile is invalid. */ }
+        }
         localStorage.setItem(KEY, JSON.stringify(next));
       } catch {
-        /* 存不下就只在本次运行生效 */
+        void invoke("report_fault", { kind: "storage", line: 0, column: 0 }).catch(() => {});
       }
-      emit("settings-changed", next);
+      void emit("settings-changed", next).catch(() => {});
       return next;
     });
   };
@@ -348,8 +413,28 @@ export function useSettings(): [Settings, (patch: Partial<Settings>) => void] {
   return [settings, update];
 }
 
+export async function restoreBackup() {
+  const saved = decodeSettings(await invoke<string>("read_settings_backup"));
+  if (!saved.background || !saved.viewMode) throw new Error();
+  const current = localStorage.getItem(KEY);
+  let chatAvatar = "";
+  if (current) {
+    try {
+      chatAvatar = decodeSettings(current).chatAvatar ?? "";
+      localStorage.setItem(PREVIOUS, current);
+    } catch { /* damaged profile */ }
+  }
+  const settings = { ...DEFAULT_SETTINGS, ...saved, chatAvatar, shortcuts: shortcutsOf(saved.shortcuts ?? DEFAULT_SHORTCUTS) };
+  localStorage.setItem(KEY, JSON.stringify(settings));
+  sessionStorage.removeItem("ingfy.safe");
+  await emit("settings-changed", settings).catch(() => {});
+  if (!settings.desktopOn) await invoke("set_desktop_visible", { visible: false }).catch(() => {});
+  location.reload();
+}
+
 /** 把设置写成 CSS 变量和根元素的类名，界面各处直接读取 */
 export function useApplySettings(s: Settings) {
+  useLyricFont(s.lyricFont, s.lyricWeight);
   // 语言：通知所有用 useLang 的组件重绘，并让托盘菜单换成同一种语言
   useEffect(() => {
     const lang = resolveLang(s.language ?? "system");
@@ -370,6 +455,8 @@ export function useApplySettings(s: Settings) {
     const albumSung = "color-mix(in srgb, #fff 45%, var(--c0))";
     const lyricSung = s.lyricColorMode === "custom" ? s.lyricColor : albumSung;
     root.style.setProperty("--lyric-sung", lyricSung);
+    if (s.lyricColorMode === "custom") root.style.setProperty("--contrast-sung", s.lyricColor);
+    else root.style.removeProperty("--contrast-sung");
     // 桌面歌词自己的颜色和背景
     const deskMode = s.deskLyricColorMode ?? "same";
     root.style.setProperty("--desk-sung", deskMode === "custom" ? s.deskLyricColor : deskMode === "album" ? albumSung : lyricSung);

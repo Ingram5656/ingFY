@@ -141,25 +141,6 @@ fn random_string(len_bytes: usize) -> Result<String, String> {
     Ok(b64url(&buf))
 }
 
-// ---------- token 存取 ----------
-
-pub fn load_tokens(path: &PathBuf) -> Option<Tokens> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn save_tokens(path: &PathBuf, t: &Tokens) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(t).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())
-}
-
-pub fn delete_tokens(path: &PathBuf) {
-    let _ = std::fs::remove_file(path);
-}
-
 // ---------- 限流 ----------
 
 /// Spotify 返回 429（请求太多）时，它会在 Retry-After 里说要等多久。

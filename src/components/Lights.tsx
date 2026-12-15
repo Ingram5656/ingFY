@@ -329,7 +329,7 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
     let avg = 0;
     let lastHit = 0;
     let lastReal = 0;
-    const off = onAudioLevels((bands) => {
+    const off = !reactive ? () => {} : onAudioLevels((bands) => {
       lastReal = performance.now();
       if (!live.current.reactive || !live.current.playing) return;
       let low = 0;
@@ -395,7 +395,7 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
       off();
       ro.disconnect();
     };
-  }, []);
+  }, [reactive]);
 
   return (
     <div ref={boxRef} className={`lights lights--ink${playing ? "" : " is-paused"}`} aria-hidden="true">

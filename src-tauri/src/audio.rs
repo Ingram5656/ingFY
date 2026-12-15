@@ -5,7 +5,7 @@
 //! - 分析：每秒约 40 次，取最近 2048 个采样，加汉宁窗做 FFT，
 //!   按对数频率分成 64 段（40Hz~16kHz），换算成分贝后做自动增益和起落平滑。
 //! - 推送：事件 "audio-levels"，内容是 64 个 0~255 的整数。
-//! - 主窗口和桌面歌词都藏起来（缩到托盘）时不做 FFT、不推送，只留采集，省 CPU。
+//! - 仅在有可见窗口订阅频谱时持有系统音频流并运行 FFT。
 //! - 换了输出设备（比如插上耳机）或设备出错时会自动重连。
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -22,7 +22,30 @@ const MIN_FREQ: f32 = 40.0;
 const MAX_FREQ: f32 = 16_000.0;
 const FRAME: Duration = Duration::from_millis(25);
 
+#[derive(Default)]
+pub struct Consumers(Mutex<std::collections::HashSet<String>>);
+
+#[tauri::command]
+pub fn audio_demand(window: tauri::WebviewWindow, state: tauri::State<Consumers>, active: bool) {
+    state.set(window.label(), active);
+}
+
+impl Consumers {
+    pub fn set(&self, label: &str, active: bool) {
+        let mut set = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if active { set.insert(label.to_owned()); } else { set.remove(label); }
+    }
+
+    fn needed(&self, app: &AppHandle) -> bool {
+        // Do not hold this lock across native window calls on the event thread.
+        let labels = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        labels.iter().any(|label| app.get_webview_window(label)
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)))
+    }
+}
+
 struct Shared {
+    active: bool,
     samples: VecDeque<f32>,
     sample_rate: f32,
     last_push: Instant,
@@ -34,6 +57,7 @@ pub static RESPONSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 
 pub fn start(app: AppHandle) {
     let shared = Arc::new(Mutex::new(Shared {
+        active: false,
         samples: VecDeque::with_capacity(FFT_SIZE * 2),
         sample_rate: 48_000.0,
         last_push: Instant::now(),
@@ -42,7 +66,8 @@ pub fn start(app: AppHandle) {
     // 采集线程：cpal 的 Stream 不能跨线程，所以建流、保活、重连都在这个线程里
     {
         let shared = shared.clone();
-        std::thread::spawn(move || capture_loop(shared));
+        let app = app.clone();
+        std::thread::spawn(move || capture_loop(app, shared));
     }
     // 分析线程
     std::thread::spawn(move || analyze_loop(app, shared));
@@ -52,28 +77,34 @@ fn device_name(d: &cpal::Device) -> String {
     d.name().unwrap_or_default()
 }
 
-fn capture_loop(shared: Arc<Mutex<Shared>>) {
+fn capture_loop(app: AppHandle, shared: Arc<Mutex<Shared>>) {
+    let clients = app.state::<Consumers>();
     loop {
+        if !clients.needed(&app) {
+            std::thread::sleep(Duration::from_millis(350));
+            continue;
+        }
         let failed = Arc::new(AtomicBool::new(false));
         match open_stream(shared.clone(), failed.clone()) {
             Ok((stream, name)) => {
-                // 保持流运行；每 2 秒检查一次默认设备有没有换、流有没有出错
+                shared.lock().unwrap().active = true;
+                let mut last_device = Instant::now();
                 loop {
-                    std::thread::sleep(Duration::from_secs(2));
-                    let current = cpal::default_host()
-                        .default_output_device()
-                        .map(|d| device_name(&d))
-                        .unwrap_or_default();
-                    if failed.load(Ordering::Relaxed) || current != name {
-                        break;
+                    std::thread::sleep(Duration::from_millis(350));
+                    if !clients.needed(&app) || failed.load(Ordering::Relaxed) { break; }
+                    if last_device.elapsed() >= Duration::from_secs(2) {
+                        last_device = Instant::now();
+                        let current = cpal::default_host().default_output_device()
+                            .map(|d| device_name(&d)).unwrap_or_default();
+                        if current != name { break; }
                     }
                 }
                 drop(stream);
+                let mut s = shared.lock().unwrap();
+                s.active = false;
+                s.samples.clear();
             }
-            Err(e) => {
-                eprintln!("[拾音] 打开音频设备失败：{e}，3 秒后重试");
-                std::thread::sleep(Duration::from_secs(3));
-            }
+            Err(_) => std::thread::sleep(Duration::from_secs(3)),
         }
     }
 }
@@ -142,6 +173,35 @@ fn open_stream(
     Ok((stream, name))
 }
 
+/// Recompute only on output device changes. Narrow-band Bluetooth devices
+/// can have a Nyquist frequency far below 16 kHz.
+fn band_ranges(sample_rate: f32) -> [(usize, usize, f32); BANDS] {
+    let bin_hz = sample_rate.max(1.0) / FFT_SIZE as f32;
+    let ratio = MAX_FREQ / MIN_FREQ;
+    std::array::from_fn(|b| {
+        let f_lo = MIN_FREQ * ratio.powf(b as f32 / BANDS as f32);
+        let f_hi = MIN_FREQ * ratio.powf((b + 1) as f32 / BANDS as f32);
+        let lo = ((f_lo / bin_hz) as usize).clamp(1, FFT_SIZE / 2);
+        let hi = ((f_hi / bin_hz).ceil() as usize).min(FFT_SIZE / 2);
+        let tilt = 3.0 * ((f_lo + f_hi) * 0.5 / 1000.0).log2();
+        (lo, hi.max(lo), tilt)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bins_stay_in_bounds_even_on_narrowband_devices() {
+        for rate in [8000, 16000, 22050, 32000, 44100, 48000, 96000, 192000] {
+            let ranges = band_ranges(rate as f32);
+            assert!(ranges.iter().all(|&(lo, hi, tilt)| lo >= 1 && lo <= hi && hi <= FFT_SIZE / 2 && tilt.is_finite()));
+            assert!(ranges.iter().any(|&(lo, hi, _)| lo < hi));
+        }
+    }
+}
+
 fn analyze_loop(app: AppHandle, shared: Arc<Mutex<Shared>>) {
     let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
     let hann: Vec<f32> = (0..FFT_SIZE)
@@ -151,54 +211,44 @@ fn analyze_loop(app: AppHandle, shared: Arc<Mutex<Shared>>) {
     let mut smooth = [0.0f32; BANDS];
     let mut peak = 0.35f32;
     let mut last_sent = [0u8; BANDS];
-    let mut any_visible = true;
-    let mut last_vis_check: Option<Instant> = None;
+    let mut samples = [0.0; FFT_SIZE];
+    let mut last_rate = 0.0;
+    let mut ranges = [(0, 0, 0.0); BANDS];
+    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
 
     loop {
         let started = Instant::now();
-
-        // 每半秒看一次有没有窗口在显示；都藏起来了就歇着，不做 FFT 也不往网页里推数据
-        if last_vis_check.map_or(true, |t| t.elapsed() >= Duration::from_millis(500)) {
-            last_vis_check = Some(Instant::now());
-            any_visible = app
-                .webview_windows()
-                .values()
-                .any(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
-        }
-        if !any_visible {
-            smooth = [0.0; BANDS];
-            // 下次显示时先推一帧，免得灯停在藏起来之前的高度
-            last_sent = [255u8; BANDS];
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-        let (samples, sample_rate, stale) = {
+        let (sample_rate, stale) = {
             let s = shared.lock().unwrap();
-            let n = s.samples.len();
-            let take: Vec<f32> = s.samples.iter().skip(n.saturating_sub(FFT_SIZE)).copied().collect();
-            // 没有声音时 WASAPI 回环不会送数据，超过 200ms 没新数据就当作静音
-            (take, s.sample_rate, s.last_push.elapsed() > Duration::from_millis(200))
+            if !s.active {
+                drop(s);
+                smooth.fill(0.0);
+                peak = 0.35;
+                last_sent.fill(255);
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            let stale = s.samples.len() < FFT_SIZE || s.last_push.elapsed() > Duration::from_millis(200);
+            if !stale {
+                for (dst, value) in samples.iter_mut().rev().zip(s.samples.iter().rev()) { *dst = *value; }
+            }
+            (s.sample_rate, stale)
         };
 
         let mut target = [0.0f32; BANDS];
-        if !stale && samples.len() == FFT_SIZE {
+        if !stale {
             for i in 0..FFT_SIZE {
                 buf[i] = Complex { re: samples[i] * hann[i], im: 0.0 };
             }
-            fft.process(&mut buf);
-
-            let bin_hz = sample_rate / FFT_SIZE as f32;
-            let ratio = MAX_FREQ / MIN_FREQ;
-            for b in 0..BANDS {
-                let f_lo = MIN_FREQ * ratio.powf(b as f32 / BANDS as f32);
-                let f_hi = MIN_FREQ * ratio.powf((b + 1) as f32 / BANDS as f32);
-                let lo = ((f_lo / bin_hz) as usize).max(1);
-                let hi = ((f_hi / bin_hz).ceil() as usize).clamp(lo + 1, FFT_SIZE / 2);
-                let mag = buf[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max);
-                let db = 20.0 * (mag / (FFT_SIZE as f32 / 4.0) + 1e-9).log10();
-                // 高频能量天然低，按每倍频程 +3dB 补偿，让频谱看起来更平均
-                let octaves = ((f_lo + f_hi) * 0.5 / 1000.0).log2();
-                let tilt = octaves * 3.0;
+            fft.process_with_scratch(&mut buf, &mut scratch);
+            if last_rate != sample_rate {
+                ranges = band_ranges(sample_rate);
+                last_rate = sample_rate;
+            }
+            for (b, &(lo, hi, tilt)) in ranges.iter().enumerate() {
+                if lo == hi { continue; }
+                let power = buf[lo..hi].iter().map(|c| c.norm_sqr()).fold(0.0f32, f32::max);
+                let db = 20.0 * (power.sqrt() / (FFT_SIZE as f32 / 4.0) + 1e-9).log10();
                 target[b] = ((db + tilt + 62.0) / 52.0).clamp(0.0, 1.0);
             }
 

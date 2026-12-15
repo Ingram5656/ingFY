@@ -60,7 +60,7 @@ function load(c: AudioContext, id: AmbientId): Promise<AudioBuffer | null> {
       .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
       .then((data) => c.decodeAudioData(data))
       .catch(() => {
-        buffers.delete(id); // 这次没读到，下次再试
+        if (buffers.get(id) === p) buffers.delete(id); // 这次没读到，下次再试
         return null;
       });
     buffers.set(id, p);
@@ -93,13 +93,13 @@ function apply(fade: number) {
       // 淡完以后把它停掉，不白白转着
       voice.stop = setTimeout(() => {
         voice.stop = null;
-        if (voice.target !== 0 || !voice.src) return;
-        try {
-          voice.src.stop();
-        } catch {
-          /* 已经停了 */
-        }
+        if (voice.target !== 0 || voices.get(id) !== voice) return;
+        try { voice.src?.stop(); } catch { /* 已停止 */ }
+        voice.src?.disconnect();
         voice.src = null;
+        voice.gain.disconnect();
+        voices.delete(id);
+        buffers.delete(id);
       }, fade * 1000 + 300);
       continue;
     }
@@ -118,7 +118,7 @@ function apply(fade: number) {
     if (!v.src) {
       const voice = v;
       void load(c, id).then((buf) => {
-        if (!buf || voice.src || voice.target === 0) return;
+        if (!buf || voice.src || voice.target === 0 || voices.get(id) !== voice) return;
         const src = c.createBufferSource();
         src.buffer = buf;
         src.loop = true;

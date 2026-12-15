@@ -103,8 +103,12 @@ export function useSpotify(now: NowPlaying | null) {
   };
 
   const logout = async () => {
-    setAccount(await invoke<AccountStatus>("spotify_logout"));
-    setLiked(null);
+    try {
+      setAccount(await invoke<AccountStatus>("spotify_logout"));
+      setLiked(null);
+    } catch (e) {
+      setMessage({ text: tMsg(String(e)), kind: "error" });
+    }
   };
 
   return { account, ready, liked, busy, message, toggleLike, login, logout };

@@ -42,8 +42,8 @@ export function cacheSize(): Promise<number> {
 
 /** 清理所有缓存。硬盘上那部分是后台清的，清完后端会发 "cache-cleared" */
 export async function clearCaches(): Promise<void> {
-  await emit("caches-cleared");
   await invoke("clear_cache");
+  await emit("caches-cleared");
 }
 
 export function formatBytes(n: number): string {

@@ -163,7 +163,7 @@ export function MoreMenu(p: Props) {
         </span>
         <div className="mm-chips" role="radiogroup" aria-label={t("睡眠定时")}>
           {SLEEP_OPTIONS.map((o) => (
-            <button key={String(o.id)} role="radio" aria-checked={p.sleep === o.id} className={p.sleep === o.id ? "is-on" : ""} onClick={() => p.onSleep(o.id)}>
+            <button key={String(o.id)} disabled={o.id === "track" && !p.canPickLyrics && p.sleep !== "track"} role="radio" aria-checked={p.sleep === o.id} className={p.sleep === o.id ? "is-on" : ""} onClick={() => p.onSleep(o.id)}>
               {t(o.label)}
             </button>
           ))}

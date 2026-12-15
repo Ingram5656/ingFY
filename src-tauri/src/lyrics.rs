@@ -40,7 +40,7 @@ fn non_empty(s: Option<String>) -> Option<String> {
 
 /// 去掉 Spotify 常见的版本后缀，提高命中率，比如 "Song - Remastered 2011"
 fn clean_title(title: &str) -> String {
-    let lower = title.to_lowercase();
+    let lower = title.to_ascii_lowercase();
     for marker in [" - remaster", " - live", " - radio edit", " - mono", " - stereo", " - single version", " - original mix"] {
         if let Some(idx) = lower.find(marker) {
             return title[..idx].trim().to_string();
@@ -49,16 +49,20 @@ fn clean_title(title: &str) -> String {
     title.trim().to_string()
 }
 
+fn is_live(title: &str) -> bool {
+    title.contains("现场") || title.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("live"))
+}
+
 pub async fn fetch(
     title: &str,
     artist: &str,
     album: &str,
     duration_ms: i64,
 ) -> Result<Option<LyricsResult>, reqwest::Error> {
-    let title = clean_title(title);
+    let search_title = clean_title(title);
 
     // 1. 网易云：有逐字或逐行歌词就直接用
-    let ne = match netease::fetch(&title, artist, duration_ms).await {
+    let ne = match netease::fetch(title, artist, duration_ms).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("[lyrics] 网易云失败，改用 LRCLIB：{e}");
@@ -70,7 +74,7 @@ pub async fn fetch(
     }
 
     // 2. LRCLIB；网易云只有纯文本（或标了纯音乐）时，LRCLIB 有同步歌词就优先用 LRCLIB
-    let lr = lrclib(&title, artist, album, duration_ms).await;
+    let lr = lrclib(if is_live(title) { title } else { &search_title }, artist, album, duration_ms).await;
     match lr {
         Ok(Some(r)) if r.has_synced() => Ok(Some(r)),
         Ok(r) => Ok(ne.or(r)),
@@ -273,9 +277,10 @@ mod netease {
         let first_artist = artists.first().cloned().unwrap_or_default();
 
         // 先用"歌名 歌手"搜；歌手名对不上（比如 Spotify 显示英文名）再只用歌名搜
-        let mut queries = vec![format!("{title} {first_artist}").trim().to_string()];
+        let query_title = clean_title(title);
+        let mut queries = vec![format!("{query_title} {first_artist}").trim().to_string()];
         if !first_artist.is_empty() {
-            queries.push(title.to_string());
+            queries.push(query_title);
         }
 
         let mut tried: Vec<i64> = Vec::new();
@@ -495,9 +500,9 @@ mod netease {
         // 翻唱、伴奏、Live、DJ 版、变速版这些，除非 Spotify 的歌名里本来就有
         let lower_name = name.to_lowercase();
         let lower_title = title.to_lowercase();
-        let mut penalty = 0.0;
+        let mut penalty = if super::is_live(&lower_title) != super::is_live(&lower_name) { 1.5 } else { 0.0 };
         for bad in [
-            "翻唱", "原唱", "cover", "伴奏", "纯音乐", "instrumental", "inst.", "live", "现场", "dj", "remix", "女版", "男版",
+            "翻唱", "原唱", "cover", "伴奏", "纯音乐", "instrumental", "inst.", "dj", "remix", "女版", "男版",
             "片段", "加速", "降速", "倍速", "sped up", "slowed", "reverb", "钢琴版", "八音盒", "铃声", "karaoke",
         ] {
             if lower_name.contains(bad) && !lower_title.contains(bad) {
@@ -579,7 +584,20 @@ mod netease {
         }
 
         #[test]
+        fn exact_live_beats_shorter_studio() {
+            let artists = split_artists("Artist");
+            let rated = |name: &str, dt: i64| {
+                let song = json!({"id":1,"name":name,"ar":[{"name":"Artist"}],"dt":dt});
+                score(&song, "Example - Live", &artists, 180000).map(|x| x.score)
+            };
+            assert!(rated("Example (Live)", 180000) > rated("Example", 175600));
+        }
+
+        #[test]
         fn helpers() {
+            assert_eq!(crate::lyrics::clean_title("İ - Live"), "İ");
+            assert!(!crate::lyrics::is_live("Alive"));
+            assert!(crate::lyrics::is_live("现场版"));
             assert_eq!(base_title("Song (Live) - Remastered"), "Song");
             assert_eq!(norm("ＡＢＣ 晴天!"), "abc晴天");
             assert_eq!(split_artists("A, B feat. C"), vec!["A", "B", "C"]);

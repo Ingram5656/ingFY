@@ -42,6 +42,7 @@ export interface SceneProps {
   duration: number;
   /** 歌词字号倍数 0.7~1.3 */
   lyricScale: number;
+  font: string;
   /** 唱过的字的颜色 */
   sung: [number, number, number];
   /** 专辑封面（data URL）；没有就是 null。圆环、声波、直方图的 3D 里放在正中 */
@@ -51,7 +52,6 @@ export interface SceneProps {
 const W = 1440;
 const H = 900;
 const F = 64;
-const SANS = `900 ${F}px "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif`;
 /** 毛笔字：装了 Ma Shan Zheng 或华文行楷就用，没有就退到楷体 */
 export const BRUSH = `400 ${F}px "Ma Shan Zheng", "STXingkai", "华文行楷", "KaiTi", "楷体", serif`;
 const INK = ["#1b1d1c", "#2f3a36", "#47524c"];
@@ -125,6 +125,7 @@ export class Scene3D {
   private pal: number[][] = [[255, 111, 145]];
   private baseRgb: number[] = [26, 18, 56];
   private palKey = "";
+  private colorFade?: { start: number; from: number[][]; to: number[][]; base: number[]; nextBase: number[] };
 
   // ---- 音乐 ----
   private hist: { t: number; b: number[] }[] = [];
@@ -169,6 +170,7 @@ export class Scene3D {
 
   // ---- 歌词 ----
   private linesRef: LyricLine[] | null = null;
+  private lastFont = "";
   private toks = new Map<number, Tok[]>();
   private curTo = -1;
   private curFrom = -1;
@@ -190,9 +192,9 @@ export class Scene3D {
   }
 
   /** 画布的 CSS 尺寸（窗口像素）和舞台的缩放比例变了 */
-  resize(cssW: number, cssH: number, stageScale: number) {
+  resize(cssW: number, cssH: number, stageScale: number, quality = 1) {
     // 4K、2.5K 全屏时按原分辨率画太费，总像素封顶在 2.6M 左右（约 2150×1210）；画面本身大多是光和模糊，看不出差别
-    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(2.6e6 / Math.max(1, cssW * cssH)));
+    const dpr = quality * Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(2.6e6 / Math.max(1, cssW * cssH)));
     const bw = Math.max(1, Math.round(cssW * dpr));
     const bh = Math.max(1, Math.round(cssH * dpr));
     if (this.canvas.width !== bw || this.canvas.height !== bh) {
@@ -278,13 +280,29 @@ export class Scene3D {
 
   // ---------------- 配色、相机 ----------------
 
-  private syncColors() {
+  private syncColors(now: number) {
     const key = this.props.palette.join(",") + "|" + this.props.base;
-    if (key === this.palKey) return;
-    this.palKey = key;
-    const p = this.props.palette.map(hexRgb);
-    this.pal = p.length > 1 ? p : [p[0] ?? [255, 111, 145], p[0] ?? [195, 74, 159]];
-    this.baseRgb = hexRgb(this.props.base);
+    if (key !== this.palKey) {
+      const p = this.props.palette.map(hexRgb);
+      const to = p.length > 1 ? p : [p[0] ?? [255, 111, 145], p[0] ?? [195, 74, 159]];
+      const nextBase = hexRgb(this.props.base);
+      if (this.palKey && this.pal.length === to.length && !this.props.reduce) {
+        this.colorFade = { start: now, from: this.pal, to, base: this.baseRgb, nextBase };
+      } else {
+        this.colorFade = undefined;
+        this.pal = to;
+        this.baseRgb = nextBase;
+      }
+      this.palKey = key;
+    }
+    const fade = this.colorFade;
+    if (!fade) return;
+    const x = this.props.reduce ? 1 : clamp((now - fade.start) / 1000);
+    const progress = x * x * (3 - 2 * x);
+    const mix = (a: number[], b: number[]) => a.map((v, i) => v + (b[i] - v) * progress);
+    this.pal = fade.from.map((c, i) => mix(c, fade.to[i]));
+    this.baseRgb = mix(fade.base, fade.nextBase);
+    if (x === 1) this.colorFade = undefined;
   }
   /** 调色板上 0~1 位置的颜色；lift > 0 往白提亮，< 0 往黑压暗 */
   private palAt(u: number, a: number, lift = 0): string {
@@ -1738,7 +1756,7 @@ export class Scene3D {
     const hit = this.toks.get(i);
     if (hit) return hit;
     const g = this.g;
-    g.font = SANS;
+    g.font = this.props.font;
     const chars = Array.from(text);
     const out: Tok[] = [];
     let cur = "";
@@ -1768,7 +1786,8 @@ export class Scene3D {
   }
   private drawLyrics(t: number, k: number, at: number) {
     const lines = this.props.lines;
-    if (lines !== this.linesRef) {
+    if (lines !== this.linesRef || this.lastFont !== this.props.font) {
+      this.lastFont = this.props.font;
       this.linesRef = lines;
       this.toks.clear();
       this.curTo = this.curFrom = -1;
@@ -1925,7 +1944,7 @@ export class Scene3D {
         const sc = lerp(sc2, inkW ? scC : scS) * (1 + 0.22 * bump);
         g.scale(sc, sc);
         const rgb = inkW ? dark : i === n ? this.props.sung.map((v) => 255 + (v - 255) * pr) : [255, 255, 255];
-        g.font = inkW && k > 0.5 ? BRUSH : SANS;
+        g.font = inkW && k > 0.5 ? BRUSH : this.props.font;
         g.fillStyle = rgba(rgb, al);
         g.fillText(tk.text, 0, 0);
         g.restore();
@@ -1942,7 +1961,7 @@ export class Scene3D {
     const t = now / 1000;
     const dt = Math.min(0.05, this.last ? (now - this.last) / 1000 : 0);
     this.last = now;
-    this.syncColors();
+    this.syncColors(now);
     const P = this.props;
     // 3D 开关：0.9 秒转过去
     const target = P.on3d ? 1 : 0;

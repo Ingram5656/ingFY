@@ -1,19 +1,22 @@
-import { useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { useBackdropBeat, useContrast } from "../lib/backdrop";
+import { fontStack } from "../lib/fonts";
 import { useCrossfade, useDragReorder, useIdle, useSegThumb } from "../lib/motion";
-import { LibraryView } from "../components/Shelf";
-import { NowListPanel } from "../components/NowList";
+const LibraryView = lazy(() => import("../components/Shelf").then((m) => ({ default: m.LibraryView })));
+const NowListPanel = lazy(() => import("../components/NowList").then((m) => ({ default: m.NowListPanel })));
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Lights, type LightStyle } from "../components/Lights";
-import { Lights3D } from "../components/Lights3D";
+const Lights3D = lazy(() => import("../components/Lights3D").then((m) => ({ default: m.Lights3D })));
 import { InkCover } from "../components/InkCover";
 import { FitText } from "../components/FitText";
 import { LyricScroller } from "../components/LyricScroller";
 import { SeekBar } from "../components/SeekBar";
-import { openSettingsPage, SettingsPanel } from "../components/SettingsPanel";
-import { SleepWindow } from "../components/SleepWindow";
-import { rainWord } from "../lib/rain";
+import { openSettingsPage } from "../lib/settingsPage";
+const SettingsPanel = lazy(() => import("../components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
+const SleepWindow = lazy(() => import("../components/SleepWindow").then((m) => ({ default: m.SleepWindow })));
+import { rainWord } from "../lib/rainWord";
 import { VinylView } from "../components/Vinyl";
 import { markDirection } from "../lib/vinyl";
 import { GearIcon, HeartIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon } from "../components/Icons";
@@ -108,6 +111,26 @@ function useSleepImage() {
 /**
  * 视频背景：静音循环铺满。窗口藏起来、最小化，或者被墨晕的宣纸盖住时暂停，不在后台白白解码
  */
+/** Keep the previous cover through the brief SMTC metadata → artwork gap.
+ * Only two layers can exist, even during rapid track skips. */
+function useCoverLayers(active: boolean, url?: string) {
+  const [layers, setLayers] = useState<{ id: number; src: string }[]>([]);
+  useEffect(() => {
+    if (!active) { setLayers(prev => prev.length ? [] : prev); return; }
+    if (!url) {
+      const expire = setTimeout(() => setLayers([]), 1400);
+      return () => clearTimeout(expire);
+    }
+    setLayers(prev => {
+      const last = prev[prev.length - 1];
+      return last?.src === url ? prev : [...prev.slice(-1), { id: (last?.id ?? 0) + 1, src: url }];
+    });
+    const finish = setTimeout(() => setLayers(prev => prev.length > 1 ? prev.slice(-1) : prev), 1000);
+    return () => clearTimeout(finish);
+  }, [active, url]);
+  return layers;
+}
+
 function BackgroundVideo({ src, paused }: { src: string; paused: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -131,12 +154,13 @@ function LiveSeekBar({ duration }: { duration: number }) {
   return <SeekBar position={position} duration={duration} onPreview={setPreview} onSeek={seek} />;
 }
 
-function LiveLyrics(p: { lines: LyricLine[]; offset: number; duration: number; showTranslation: boolean; showRomaji: boolean }) {
+function LiveLyrics(p: { spring: boolean; lines: LyricLine[]; offset: number; duration: number; showTranslation: boolean; showRomaji: boolean }) {
   const { position, seek } = usePlayhead();
   const at = position + p.offset;
   const idx = findLineIndex(p.lines, at);
   return (
     <LyricScroller
+      spring={p.spring}
       lines={p.lines}
       index={idx}
       progress={lineProgress(p.lines, idx, at, p.duration)}
@@ -158,7 +182,7 @@ function LightLayer({ on3d, ...rest }: Omit<Lights3DProps, "onFlat">) {
   useEffect(() => {
     if (on3d) setCanvasOn(true);
   }, [on3d]);
-  if (canvasOn) return <Lights3D {...rest} on3d={on3d} onFlat={() => setCanvasOn(false)} />;
+  if (canvasOn) return <Suspense fallback={null}><Lights3D {...rest} on3d={on3d} onFlat={() => setCanvasOn(false)} /></Suspense>;
   return (
     <div className="light-2d">
       <Lights palette={rest.palette} style={rest.style} playing={rest.playing} reactive={rest.reactive} thickness={rest.thickness} />
@@ -378,7 +402,9 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const ink = !sleepOn && !vinyl && !library && settings.lightsOn && settings.lightStyle === "ink";
   // 底色：默认深紫、跟随专辑（封面颜色压暗）、自己挑的颜色，或者透明（不加底色）。每种背景各有一份。
   // 图片、视频、封面还没有时临时显示的是专辑流体，这时用专辑流体的底色（流体必须有底色）
-  const fluidShown = bg === "fluid" || (bg === "image" && !bgImage) || (bg === "video" && !bgVideo) || (bg === "cover" && !artwork);
+  const covers = useCoverLayers(bg === "cover", bg === "cover" ? artwork?.dataUrl : undefined);
+  const showCover = bg === "cover" && covers[covers.length - 1];
+  const fluidShown = bg === "fluid" || (bg === "image" && !bgImage) || (bg === "video" && !bgVideo) || (bg === "cover" && !showCover);
   const basePref = baseOf(settings, fluidShown ? "fluid" : bg);
   const clear = basePref.mode === "transparent" && !ink;
   const base = clear
@@ -398,10 +424,19 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const sungMix = settings.lyricColorMode === "custom" ? 0 : 0.45;
   const sung = [1, 3, 5].map((i) => Math.round(255 * sungMix + parseInt(sungHex.slice(i, i + 2), 16) * (1 - sungMix))) as [number, number, number];
   const showImage = bg === "image" && bgImage;
-  const showCover = bg === "cover" && artwork;
+  const shell = useRef<HTMLDivElement>(null);
+  const background = useRef<HTMLDivElement>(null);
+  useContrast(shell, {
+    enabled: settings.smartContrast && showLyrics && !ink && !lyrics3d && !sleepOn && !library && !vinyl,
+    source: showImage ? showImage : showCover ? showCover.src : undefined,
+    video: bg === "video" ? bgVideo : null, base, colors: palette, dim: settings.bgDim,
+    custom: settings.lyricColorMode === "custom" ? settings.lyricColor : undefined,
+    lights: settings.lightsOn, solo: layout === "lyrics", gradient: bg === "gradient",
+  });
+  useBackdropBeat(background, settings.backgroundBeat && !sleepOn && !ink);
 
   return (
-    <div
+    <div ref={shell}
       onDoubleClick={(e) => {
         // 只认背景、空白处的双击，按钮、歌词、唱片上的不算
         const el = e.target as HTMLElement;
@@ -409,7 +444,8 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
       }}
       className={`fs${idle ? " is-idle" : ""}${settings.lightsOn && !ink && !vinyl && !library && !sleepOn ? " has-lights" : ""}${sleepFading ? " is-sleeping" : ""}${sleepOn ? " is-sleepmode" : ""}${ink ? " is-ink" : ""}${clear ? " is-clear" : ""}`} style={{ "--base": base } as CSSProperties}>
       {/* 背景层：铺满整个窗口 */}
-      {!hideBase && (bg === "fluid" || (bg === "image" && !bgImage) || (bg === "video" && !bgVideo) || (bg === "cover" && !artwork)) && (
+      <div className="backdrop-motion" ref={background}>
+      {!hideBase && fluidShown && (
         <>
           <div className="fs-blob fs-blob--a" />
           <div className="fs-blob fs-blob--b" />
@@ -419,13 +455,16 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
       {!hideBase && bg === "gradient" && <div className="fs-bg fs-bg--gradient" />}
       {!hideBase && showImage && <div className="fs-bg fs-bg--image" style={{ backgroundImage: `url(${bgImage})` }} />}
       {!hideBase && bg === "video" && bgVideo && <BackgroundVideo src={bgVideo} paused={ink || sleepOn} />}
-      {!hideBase && showCover && <div className="fs-bg fs-bg--cover" style={{ backgroundImage: `url(${artwork!.dataUrl})` }} />}
+      {!hideBase && showCover && covers.map(layer => (
+        <div className="fs-bg fs-bg--cover" key={layer.id} style={{ backgroundImage: `url(${layer.src})` }} />
+      ))}
+      </div>
       <div className="fs-dim" />
       <div className="fs-paper" aria-hidden="true" />
 
       {/* 助眠模式：一扇铺满窗口的窗，盖在背景上面、控件下面 */}
       <Presence show={sleepOn} ms={450}>
-        <SleepWindow
+        <Suspense fallback={null}><SleepWindow
           rain={settings.sleepRain}
           scene={settings.sleepScene}
           frame={settings.sleepFrame}
@@ -436,7 +475,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           playing={!!now?.playing}
           ambient={settings.sleepAmbient}
           timerEndedAt={sleep.endedAt}
-        />
+        /></Suspense>
       </Presence>
 
       <div className="fs-stage" style={{ transform: `scale(${scale})` }}>
@@ -593,7 +632,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
         {!hideBase && modeLayers.map(({ key, leaving }) => (
           <div key={key} className={`mode-layer${leaving ? " is-leaving" : " is-entering"}`} aria-hidden={leaving || undefined}>
             {key === "playlists" || key === "albums" ? (
-              <LibraryView
+              <Suspense fallback={null}><LibraryView
                 kind={key === "albums" ? "album" : "playlist"}
                 loggedIn={spotify.account.loggedIn}
                 needsReauth={spotify.account.needsReauth}
@@ -602,7 +641,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                 searchOpen={searchOpen && !leaving}
                 onOpenSearch={() => setSearchOpen(true)}
                 onCloseSearch={() => setSearchOpen(false)}
-              />
+              /></Suspense>
             ) : key === "vinyl" ? (
             <LiveVinyl
               now={now}
@@ -637,6 +676,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                           offset={offset}
                           duration={now?.durationMs ?? 0}
                           lyricScale={lyricScale(settings.lyricSize)}
+                          font={`${settings.lyricWeight} 64px ${fontStack(settings.lyricFont)}`}
                           sung={sung}
                           cover={artwork?.dataUrl ?? null}
                         />
@@ -686,7 +726,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                   {lyrics.status === "ready" && !lyrics.synced && (
                     <div className="plain">{lines.map((l, i) => <p key={i}>{l.text}</p>)}</div>
                   )}
-                  {lyrics.status === "ready" && lyrics.synced && <LiveLyrics lines={lines} offset={offset} duration={now?.durationMs ?? 0} showTranslation={settings.showTranslation} showRomaji={settings.showRomaji} />}
+                  {lyrics.status === "ready" && lyrics.synced && <LiveLyrics spring={settings.lyricSpring} lines={lines} offset={offset} duration={now?.durationMs ?? 0} showTranslation={settings.showTranslation} showRomaji={settings.showRomaji} />}
                 </section>
               </>
             )}
@@ -783,7 +823,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           />
         </Presence>
 
-        <Presence show={listOpen}>
+        <Suspense fallback={null}><Presence show={listOpen}>
         <NowListPanel
           open
           onClose={() => setListOpen(false)}
@@ -793,7 +833,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           trackKey={now ? `${now.title}|${now.artist}` : ""}
           currentTitle={now?.title ?? ""}
         />
-        </Presence>
+        </Presence></Suspense>
 
         <footer className="fs-bar glass">
           <div className="controls">
@@ -858,7 +898,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           onFullscreen={fullscreen.toggle}
         />
 
-        <Presence show={settingsOpen} ms={260}>
+        <Suspense fallback={null}><Presence show={settingsOpen} ms={260}>
           <SettingsPanel
             updateInfo={updateInfo}
             settings={settings}
@@ -872,7 +912,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
             onLogout={spotify.logout}
             onClose={() => setSettingsOpen(false)}
           />
-        </Presence>
+        </Presence></Suspense>
 
         <Presence show={closeAsk} ms={260}>
           <Sheet title={t("关掉窗口后")} onClose={() => setCloseAsk(false)}>

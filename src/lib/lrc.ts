@@ -116,10 +116,25 @@ export function dropCredits(lines: LyricLine[]): LyricLine[] {
 function attachBy(lines: LyricLine[], lrc: string, field: "trans" | "roma"): LyricLine[] {
   const extra = parseLrc(lrc).filter((t) => t.text && !/^\/\/\s*$/.test(t.text));
   if (!extra.length) return lines;
+  // A missing translation must not steal the exact match of the next line.
+  const matches = new Map<number, LyricLine>();
   let j = 0;
-  return lines.map((l) => {
-    while (j + 1 < extra.length && Math.abs(extra[j + 1].time - l.time) <= Math.abs(extra[j].time - l.time)) j++;
-    const t = extra[j];
+  for (const candidate of extra) {
+    while (j + 1 < lines.length && lines[j + 1].time <= candidate.time) j++;
+    let best = -1;
+    let distance = 1501;
+    for (const i of [j, j + 1]) {
+      const line = lines[i];
+      if (!line?.text) continue;
+      const diff = Math.abs(line.time - candidate.time);
+      if (diff < distance) { best = i; distance = diff; }
+    }
+    if (best < 0) continue;
+    const previous = matches.get(best);
+    if (!previous || distance < Math.abs(previous.time - lines[best].time)) matches.set(best, candidate);
+  }
+  return lines.map((l, i) => {
+    const t = matches.get(i);
     // 罗马音和原文一模一样（英文句子）时不挂，免得同一句显示两遍
     if (!t || Math.abs(t.time - l.time) > 1500 || !l.text) return l;
     if (field === "roma" && t.text.replace(/\s+/g, "").toLowerCase() === l.text.replace(/\s+/g, "").toLowerCase()) return l;

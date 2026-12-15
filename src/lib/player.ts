@@ -7,6 +7,8 @@ import { attachRomaji, attachTranslation, dropCredits, parseLrc, parseYrc, plain
 import { extractPalette, FALLBACK_PALETTE } from "./palette";
 import { registerCache, useCacheEpoch } from "./cache";
 import { t } from "./i18n";
+import { livePosition } from "./timing";
+export { livePosition } from "./timing";
 
 /** 订阅后端推送的正在播放、封面和桌面歌词锁定状态 */
 export function usePlayer() {
@@ -16,15 +18,21 @@ export function usePlayer() {
 
   useEffect(() => {
     const unlisten: Promise<UnlistenFn>[] = [];
-    invoke<Snapshot>("get_snapshot").then((s) => {
-      setNow(s.now ? { ...s.now, receivedAt: Date.now() } : null);
-      setArtwork(s.artwork);
-      setDesktopLocked(s.desktopLocked);
+    let alive = true, gotNow = false, gotArt = false, gotLock = false;
+    unlisten.push(listen<NowPlaying | null>("now-playing", (e) => {
+      gotNow = true;
+      if (alive) setNow(e.payload ? { ...e.payload, receivedAt: Date.now() } : null);
+    }));
+    unlisten.push(listen<Artwork>("artwork", (e) => { gotArt = true; if (alive) setArtwork(e.payload); }));
+    unlisten.push(listen<boolean>("desktop-locked", (e) => { gotLock = true; if (alive) setDesktopLocked(e.payload); }));
+    // Register listeners before reading the snapshot. Only fill fields not yet updated.
+    void Promise.all(unlisten).then(() => invoke<Snapshot>("get_snapshot")).then((s) => {
+      if (!alive) return;
+      if (!gotNow) setNow(s.now ? { ...s.now, receivedAt: Date.now() } : null);
+      if (!gotArt) setArtwork(s.artwork);
+      if (!gotLock) setDesktopLocked(s.desktopLocked);
     });
-    unlisten.push(listen<NowPlaying | null>("now-playing", (e) => setNow(e.payload ? { ...e.payload, receivedAt: Date.now() } : null)));
-    unlisten.push(listen<Artwork>("artwork", (e) => setArtwork(e.payload)));
-    unlisten.push(listen<boolean>("desktop-locked", (e) => setDesktopLocked(e.payload)));
-    return () => unlisten.forEach((p) => p.then((u) => u()));
+    return () => { alive = false; unlisten.forEach((p) => void p.then((u) => u())); };
   }, []);
 
   const currentArtwork = now && artwork && artwork.trackKey === trackKey(now) ? artwork : null;
@@ -36,11 +44,12 @@ export function usePlayer() {
  * 所以用"上次报告的进度 + 距那时过去的时间"来插值。
  */
 export function usePosition(now: NowPlaying | null): number {
-  const [pos, setPos] = useState(0);
+  const [pos, setPos] = useState(() => livePosition(now));
   const nowRef = useRef(now);
   nowRef.current = now;
 
   useEffect(() => {
+    if (!nowRef.current?.playing) return;
     let raf = 0;
     let last = 0;
     const tick = (ts: number) => {
@@ -52,19 +61,9 @@ export function usePosition(now: NowPlaying | null): number {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [now?.playing]);
 
-  return pos;
-}
-
-/** 此刻播到哪了（毫秒）：播放器上次报告的进度 + 距那时过去的时间 */
-export function livePosition(n: NowPlaying | null): number {
-  if (!n) return 0;
-  const sane = Math.abs(Date.now() - n.updatedAtMs) < 24 * 3600_000;
-  const base = sane ? n.updatedAtMs : n.receivedAt ?? Date.now();
-  const elapsed = n.playing ? Date.now() - base : 0;
-  const p = n.positionMs + elapsed;
-  return n.durationMs > 0 ? Math.min(p, n.durationMs) : p;
+  return now?.playing ? pos : livePosition(now);
 }
 
 export type LyricsState =
@@ -108,7 +107,7 @@ function buildLyrics(r: LyricsResult | null): LyricsState {
 export function useLyrics(now: NowPlaying | null, choice?: { source?: string; id?: string }): LyricsState {
   const track = now?.title ? trackKey(now) : "";
   const picked = choice?.source && choice?.id ? `${choice.source}:${choice.id}` : "";
-  const key = track ? `${track}|${picked}` : "";
+  const key = track ? `${track}|${picked || (now?.durationMs ? "timed" : "unknown")}` : "";
   const [state, setState] = useState<LyricsState>({ status: "idle", lines: [], synced: false });
   // 清理缓存后重新拉一次当前这首的歌词
   const epoch = useCacheEpoch();
@@ -137,7 +136,7 @@ export function useLyrics(now: NowPlaying | null, choice?: { source?: string; id
       .then((r) => {
         let next: LyricsState;
         next = buildLyrics(r);
-        remember(lyricsCache, key, next, LYRICS_CACHE_MAX);
+        if (alive && (next.status === "ready" || next.instrumental)) remember(lyricsCache, key, next, LYRICS_CACHE_MAX);
         if (alive) setState(next);
       })
       .catch(() => alive && setState({ status: "error", lines: [], synced: false }));
@@ -158,8 +157,10 @@ export function useAlbumPalette(artwork: Artwork | null): string[] {
   useEffect(() => {
     let alive = true;
     if (!artwork) {
-      setPalette(FALLBACK_PALETTE);
-      return;
+      // Some players publish cover art a fraction of a second after metadata.
+      // Hold the previous palette to avoid flashing the default between tracks.
+      const timer = setTimeout(() => setPalette(FALLBACK_PALETTE), 1400);
+      return () => clearTimeout(timer);
     }
     extractPalette(artwork.dataUrl)
       .then((p) => alive && setPalette(p))
@@ -167,7 +168,7 @@ export function useAlbumPalette(artwork: Artwork | null): string[] {
     return () => {
       alive = false;
     };
-  }, [artwork?.trackKey]);
+  }, [artwork?.trackKey, artwork?.dataUrl]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -192,8 +193,20 @@ export function useSeek(now: NowPlaying | null, position: number) {
   const [preview, setPreview] = useState<number | null>(null);
   const [pending, setPending] = useState<{ ms: number; at: number } | null>(null);
 
+  const song = now && trackKey(now);
+  useEffect(() => { setPending(null); setPreview(null); }, [song]);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => setPending(null), 2500);
+    return () => clearTimeout(timer);
+  }, [pending]);
+
+  const acknowledged = !!(pending && now && now.updatedAtMs >= pending.at - 100 &&
+    Math.abs(now.positionMs - pending.ms) < 3000);
+  useEffect(() => { if (acknowledged) setPending(null); }, [acknowledged]);
+
   const seek = (ms: number) => {
-    const target = Math.max(0, Math.round(ms));
+    const target = Math.max(0, Math.round(now && now.durationMs > 0 ? Math.min(ms, now.durationMs) : ms));
     const at = Date.now();
     setPending({ ms: target, at });
     const fail = (kind: SeekFailure) => {
@@ -212,7 +225,6 @@ export function useSeek(now: NowPlaying | null, position: number) {
   if (preview !== null) {
     effective = preview;
   } else if (pending && now) {
-    const acknowledged = now.updatedAtMs >= pending.at - 100 && Math.abs(now.positionMs - pending.ms) < 3000;
     if (!acknowledged && Date.now() - pending.at < 2500) {
       effective = pending.ms + (now.playing ? Date.now() - pending.at : 0);
     }
@@ -240,7 +252,7 @@ export function useSeekFailure(): string | null {
   return msg;
 }
 
-export function mediaControl(action: "toggle" | "next" | "previous") {
+export function mediaControl(action: "toggle" | "pause" | "next" | "previous") {
   return invoke<boolean>("media_control", { action }).catch(() => false);
 }
 

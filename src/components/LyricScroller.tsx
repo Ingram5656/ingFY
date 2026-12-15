@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type WheelEvent } from "react";
+import { memo, useMemo, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type WheelEvent } from "react";
 import type { LyricLine } from "../lib/types";
+import { visibleLines } from "../lib/timing";
 import { Karaoke } from "./Karaoke";
 import { FitText } from "./FitText";
 import { t } from "../lib/i18n";
@@ -13,6 +14,7 @@ interface Props {
   /** 点击某一句时跳到这句开始的位置（毫秒） */
   onSeek: (ms: number) => void;
   /** 有翻译时显示在每句下面 */
+  spring: boolean;
   showTranslation?: boolean;
   /** 有罗马音时显示在原文下面、翻译上面 */
   showRomaji?: boolean;
@@ -37,10 +39,10 @@ const Line = memo(function Line({ text, trans, roma, d, progress, setRef, onPick
   const active = d === 0;
   const dist = Math.min(Math.abs(d), 4);
   const style = {
-    "--scale": active ? 1 : 0.62,
-    "--alpha": active ? 1 : Math.max(0.12, 0.42 - (dist - 1) * 0.1),
+    "--scale": active ? 1 : 0.62 + Math.max(0, 3 - dist) * 0.072,
+    "--alpha": active ? 1 : Math.max(0.18, 0.56 - (dist - 1) * 0.15),
     "--blur": active ? "0px" : `${Math.min(dist, 3) * 0.6}px`,
-    transitionDelay: `${Math.max(0, d) * 40}ms`,
+    transitionDelay: `${Math.min(3, Math.max(0, d)) * 32}ms`,
   } as CSSProperties;
   return (
     <FitText
@@ -74,85 +76,118 @@ const Line = memo(function Line({ text, trans, roma, d, progress, setRef, onPick
  * - 鼠标滚轮可以上下翻看歌词；停手 3 秒后自动回到正在唱的那句。
  * - 点任意一句，歌曲跳到这句开始的位置。
  */
-export function LyricScroller({ lines, index, progress, onSeek, showTranslation = true, showRomaji = true }: Props) {
+export function LyricScroller({ lines, index, progress, onSeek, spring, showTranslation = true, showRomaji = true }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const lineRefs = useRef<(HTMLParagraphElement | null)[]>([]);
-  const setters = useRef<((el: HTMLParagraphElement | null) => void)[]>([]);
-  const pickers = useRef<(() => void)[]>([]);
-  const onSeekRef = useRef(onSeek);
-  onSeekRef.current = onSeek;
-  const linesRef = useRef(lines);
-  linesRef.current = lines;
-  const [offset, setOffset] = useState(0);
-  /** 用滚轮手动翻看时的位置；null 表示跟随当前句 */
-  const [manual, setManual] = useState<number | null>(null);
-  const idleTimer = useRef<ReturnType<typeof setTimeout>>();
-  const focus = Math.max(index, 0);
+  const refs = useRef(new Map<number, HTMLParagraphElement>());
+  const seek = useRef(onSeek);
+  seek.current = onSeek;
+  // Manual scrolling uses a line index + sub-line displacement, so previously
+  // unmounted lines never need a guessed height or a full-track measurement.
+  const [manual, setManual] = useState<{ line: number; dy: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const focus = manual?.line ?? Math.max(index, 0);
+  const { start, end } = visibleLines(lines.length, focus);
+  const motion = useRef({ y: 0, speed: 0, anchor: -1, center: 0, lines });
+  const rows = useMemo(() => lines.slice(start, end).map((line, offset) => {
+    const i = start + offset;
+    return {
+      line, i,
+      setRef(el: HTMLParagraphElement | null) {
+        if (el) refs.current.set(i, el);
+        else refs.current.delete(i);
+      },
+      pick() {
+        if (!Number.isFinite(line.time)) return;
+        clearTimeout(timer.current);
+        setManual(null);
+        seek.current(line.time);
+      },
+    };
+  }), [lines, start, end]);
 
-  const measure = useCallback(() => {
-    const track = trackRef.current;
-    const el = lineRefs.current[focus];
-    if (!track || !el) return;
-    const viewport = track.parentElement!;
-    // 当前行的中线对齐到可视区域 40% 的高度
-    const anchor = viewport.clientHeight * 0.4;
-    setOffset(anchor - (el.offsetTop + el.offsetHeight / 2));
-  }, [focus]);
-
-  useLayoutEffect(measure, [measure, lines, showTranslation, showRomaji]);
-
-  // 字号、版面宽度变了（调字号、切换居中布局）时重新对齐当前句
-  useEffect(() => {
-    const track = trackRef.current;
-    if (!track) return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(track);
-    ro.observe(track.parentElement!);
-    return () => ro.disconnect();
-  }, [measure]);
-
-  // 换歌时退出手动模式
-  useEffect(() => {
+  useLayoutEffect(() => {
     setManual(null);
+    clearTimeout(timer.current);
+    return () => clearTimeout(timer.current);
   }, [lines]);
 
-  useEffect(() => () => clearTimeout(idleTimer.current), []);
-
-  const backToCurrentLater = () => {
-    clearTimeout(idleTimer.current);
-    idleTimer.current = setTimeout(() => setManual(null), 3000);
-  };
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const viewport = track.parentElement!;
+    const state = motion.current;
+    const center = (el: HTMLElement) => el.offsetTop + el.offsetHeight / 2;
+    const render = () => { track.style.transform = `translate3d(0,${state.y}px,0)`; };
+    let frame = 0;
+    const measure = () => {
+      const active = refs.current.get(focus);
+      if (!active) return;
+      cancelAnimationFrame(frame);
+      // Compensate for a row entering or leaving above the viewport.
+      const old = refs.current.get(state.anchor);
+      const snap = !old || state.lines !== lines || !!manual || !spring ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (old) state.y += state.center - center(old);
+      state.lines = lines;
+      state.anchor = focus;
+      state.center = center(active);
+      const target = viewport.clientHeight * 0.4 - state.center + (manual?.dy ?? 0);
+      if (snap || Math.abs(target - state.y) > viewport.clientHeight * 1.25) {
+        state.y = target;
+        state.speed = 0;
+        render();
+        return;
+      }
+      render();
+      let last = performance.now();
+      const step = (ts: number) => {
+        let dt = Math.min(0.05, Math.max(0, (ts - last) / 1000));
+        last = ts;
+        // Substep a lightly underdamped spring at low refresh rates.
+        while (dt > 0) {
+          const tick = Math.min(dt, 1 / 120);
+          state.speed += (310 * (target - state.y) - 27 * state.speed) * tick;
+          state.y += state.speed * tick;
+          dt -= tick;
+        }
+        if (Math.abs(state.y - target) < 0.15 && Math.abs(state.speed) < 1) {
+          state.speed = 0;
+          state.y = target;
+        } else frame = requestAnimationFrame(step);
+        render();
+      };
+      frame = requestAnimationFrame(step);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(track);
+    ro.observe(viewport);
+    return () => { ro.disconnect(); cancelAnimationFrame(frame); };
+  }, [lines, focus, manual, start, spring, showTranslation, showRomaji]);
 
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
     const track = trackRef.current;
-    if (!track) return;
-    const viewport = track.parentElement!;
-    // 上下各留一点余地：第一句最多滚到可视区中间，最后一句也是
-    const max = viewport.clientHeight * 0.4;
-    const min = viewport.clientHeight * 0.4 - track.scrollHeight;
-    setManual((prev) => Math.min(max, Math.max(min, (prev ?? offset) - e.deltaY)));
-    backToCurrentLater();
+    if (!track || !lines.length) return;
+    const anchor = track.parentElement!.clientHeight * 0.4;
+    const delta = e.deltaY * (e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? 480 : 1);
+    const desired = anchor - motion.current.y + Math.max(-550, Math.min(550, delta));
+    let i = focus, dy = Infinity;
+    refs.current.forEach((el, j) => {
+      const d = el.offsetTop + el.offsetHeight / 2 - desired;
+      if (Math.abs(d) < Math.abs(dy)) { i = j; dy = d; }
+    });
+    if (!Number.isFinite(dy)) return;
+    if (i === 0) dy = Math.min(0, dy);
+    if (i === lines.length - 1) dy = Math.max(0, dy);
+    setManual({ line: i, dy });
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setManual(null), 3000);
   };
 
-  // 每行一个固定的回调，避免 memo 的行因为回调变化而每帧重绘
-  const setterFor = (i: number) =>
-    (setters.current[i] ??= (el) => {
-      lineRefs.current[i] = el;
-    });
-  const pickerFor = (i: number) =>
-    (pickers.current[i] ??= () => {
-      const t = linesRef.current[i]?.time;
-      if (t === undefined || !Number.isFinite(t)) return;
-      clearTimeout(idleTimer.current);
-      setManual(null);
-      onSeekRef.current(t);
-    });
-
-  const y = manual ?? offset;
   return (
-    <div className={`scroller${manual !== null ? " is-manual" : ""}`} onWheel={onWheel}>
-      <div className="scroller-track" ref={trackRef} style={{ transform: `translateY(${y}px)` }}>
-        {lines.map((line, i) => (
+    <div className={`scroller${manual ? " is-manual" : ""}`} onWheel={onWheel}>
+      <div className="scroller-track" ref={trackRef}>
+        {rows.map(({ i, line, setRef, pick }) => (
           <Line
             key={i}
             text={line.text || "♪"}
@@ -160,8 +195,8 @@ export function LyricScroller({ lines, index, progress, onSeek, showTranslation 
             roma={showRomaji ? line.roma : undefined}
             d={i - index}
             progress={i < index ? 1 : i > index ? 0 : progress}
-            setRef={setterFor(i)}
-            onPick={pickerFor(i)}
+            setRef={setRef}
+            onPick={pick}
           />
         ))}
       </div>

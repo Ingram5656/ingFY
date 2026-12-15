@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -9,6 +10,20 @@ type Fn = (bands: number[]) => void;
 
 const subs = new Set<Fn>();
 let started = false;
+let reported: boolean | undefined;
+let pending = Promise.resolve();
+function demand() {
+  // Serialise rapid mount/unmount during transitions and React strict mode.
+  pending = pending.then(async () => {
+    const active = subs.size > 0;
+    if (reported === active) return;
+    await invoke("audio_demand", { active });
+    reported = active;
+  }).catch(() => {});
+}
+
+// Clear stale subscriptions left by a WebView reload, even when all effects are off.
+demand();
 
 // ---------- 灵敏度、反应速度（设置里的两个滑块，0~100，50 是原样） ----------
 
@@ -57,7 +72,8 @@ function watchWindow() {
     );
   };
   check();
-  setInterval(check, 500);
+  setInterval(() => { if (subs.size) check(); if (reported !== !!subs.size) demand(); }, 1000);
+  window.addEventListener("focus", check);
   document.addEventListener("visibilitychange", check);
 }
 export function windowActive(): boolean {
@@ -76,8 +92,10 @@ export function onAudioLevels(fn: Fn): () => void {
     });
   }
   subs.add(fn);
+  demand();
   return () => {
     subs.delete(fn);
+    demand();
   };
 }
 

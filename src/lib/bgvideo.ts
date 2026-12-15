@@ -27,7 +27,7 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+export async function mediaTransaction<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await openDb();
   try {
     return await new Promise<T>((resolve, reject) => {
@@ -45,7 +45,7 @@ async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRe
 /** 读出视频文件；没有返回 null */
 async function loadVideoBlob(slot: VideoSlot): Promise<Blob | null> {
   try {
-    const v = await tx<Blob | undefined>("readonly", (s) => s.get(SLOTS[slot].key) as IDBRequest<Blob | undefined>);
+    const v = await mediaTransaction<Blob | undefined>("readonly", (s) => s.get(SLOTS[slot].key) as IDBRequest<Blob | undefined>);
     return v instanceof Blob ? v : null;
   } catch {
     return null;
@@ -100,7 +100,7 @@ export async function saveBackgroundVideo(file: File, slot: VideoSlot = "bg"): P
   const { key, poster: posterKey, event } = SLOTS[slot];
   const poster = await probe(file);
   try {
-    await tx("readwrite", (s) => s.put(file, key));
+    await mediaTransaction("readwrite", (s) => s.put(file, key));
   } catch {
     throw new Error("存不下这个视频，可能是磁盘空间不够");
   }
@@ -115,7 +115,7 @@ export async function saveBackgroundVideo(file: File, slot: VideoSlot = "bg"): P
 
 export async function deleteBackgroundVideo(slot: VideoSlot = "bg"): Promise<void> {
   try {
-    await tx("readwrite", (s) => s.delete(SLOTS[slot].key));
+    await mediaTransaction("readwrite", (s) => s.delete(SLOTS[slot].key));
   } catch {
     // 本来就没有
   }

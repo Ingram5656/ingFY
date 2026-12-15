@@ -27,7 +27,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -40,9 +40,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # 类型检查 + 打包前端。Rust 编译时要把打包好的前端嵌进去，所以也得先有它
+      - name: 歌词、播放与睡眠定时测试
+        run: pnpm test
+
       - name: 前端
         run: pnpm build
 
       # 编译整个后端并跑测试
       - name: 后端
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
