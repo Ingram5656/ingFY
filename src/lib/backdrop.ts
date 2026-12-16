@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { onAudioLevels } from "./audio";
+import { music, onAudioLevels } from "./audio";
 import { brightness, contrastFor } from "./contrast";
 
 export function useBackdropBeat(ref: RefObject<HTMLDivElement>, enabled: boolean) {
@@ -18,16 +18,9 @@ export function useBackdropBeat(ref: RefObject<HTMLDivElement>, enabled: boolean
     const sync = () => {
       reset();
       if (reduce.matches || document.hidden) return;
-      let average = 0, last = -Infinity;
-      off = onAudioLevels((bands) => {
-        let low = 0;
-        for (let i = 0; i < 12; i++) low = Math.max(low, bands[i] ?? 0);
-        const now = performance.now();
-        const transient = low - average;
-        average += transient * 0.09;
-        if (now - last < 245 || transient < 0.095 || low < 0.17) return;
-        last = now;
-        el.style.setProperty("--bass", Math.min(1, low * 0.75 + transient).toFixed(3));
+      off = onAudioLevels(() => {
+        if (!music.onset) return;
+        el.style.setProperty("--bass", music.bass.toFixed(3));
         clearTimeout(decay);
         decay = setTimeout(() => el.style.removeProperty("--bass"), 125);
       });

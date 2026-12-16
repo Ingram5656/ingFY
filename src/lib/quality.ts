@@ -1,6 +1,16 @@
+// Keep sub-frame remainder when vsync isn't a multiple of target FPS.
+export class FrameClock {
+  next = 0;
+  due(now: number, interval: number) {
+    if (now + 0.35 < this.next) return false;
+    this.next = (now - this.next >= interval ? now : this.next) + interval;
+    return true;
+  }
+}
+
 // Sustained misses downshift quickly. Recovery needs several good windows
 // to avoid repeated canvas reallocations near a device's performance limit.
-const levels = [
+export const levels = [
   { interval: 40, resolution: 0.62 },
   { interval: 1000 / 30, resolution: 0.8 },
   { interval: 1000 / 60, resolution: 1 },
@@ -12,7 +22,12 @@ export class FrameBudget {
   private cost = 0;
   private count = 0;
   private good = 0;
-  get current() { return levels[this.level]; }
+  get index() {
+    return this.level;
+  }
+  get current() {
+    return levels[this.level];
+  }
   reset() {
     this.start = this.count = this.good = this.cost = 0;
   }
@@ -29,7 +44,10 @@ export class FrameBudget {
       this.level = Math.max(0, old - 1);
       this.good = 0;
     } else if (old < 2 && cost < levels[old + 1].interval * 0.53) {
-      if (++this.good >= 4) { this.level++; this.good = 0; }
+      if (++this.good >= 4) {
+        this.level++;
+        this.good = 0;
+      }
     } else this.good = 0;
     this.start = now;
     this.count = this.cost = 0;

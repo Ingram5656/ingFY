@@ -7,7 +7,9 @@ const NowListPanel = lazy(() => import("../components/NowList").then((m) => ({ d
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Lights, type LightStyle } from "../components/Lights";
+import type { LightStyle } from "../components/Lights";
+import { preset } from "../lib/visuals";
+const initialTune = preset("沉浸");
 const Lights3D = lazy(() => import("../components/Lights3D").then((m) => ({ default: m.Lights3D })));
 import { InkCover } from "../components/InkCover";
 import { FitText } from "../components/FitText";
@@ -30,6 +32,7 @@ import { DEFAULT_BASE, deepTone } from "../lib/palette";
 import { baseOf, lightOrderOf, lightPalette, loadBackgroundImage, loadSleepImage, lyricScale, thickScale, useApplySettings, useSettings } from "../lib/settings";
 import { useSpotify } from "../lib/spotify";
 import { setLyricPref, useLyricPref } from "../lib/lyricPrefs";
+import { music } from "../lib/audio";
 import { trackKey } from "../lib/types";
 import { SLEEP_FADE_MS, sleepLabel, useSleepTimer } from "../lib/sleep";
 import { MoreMenu } from "../components/MoreMenu";
@@ -48,12 +51,19 @@ const STAGE_W = 1440;
 const STAGE_H = 900;
 
 function useStageScale() {
-  const calc = () => Math.min(window.innerWidth / STAGE_W, window.innerHeight / STAGE_H);
+  const calc = () => {
+    const scale=Math.min(innerWidth / STAGE_W, innerHeight / STAGE_H);
+    return {scale, portrait:innerHeight>innerWidth*.89, margin:(innerHeight/scale-STAGE_H)/2, gutter:(innerWidth/scale-STAGE_W)/2};
+  };
   const [scale, setScale] = useState(calc);
   useEffect(() => {
     const onResize = () => setScale(calc());
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const off = getCurrentWindow().onScaleChanged(onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      void off.then(stop => stop());
+    };
   }, []);
   return scale;
 }
@@ -172,24 +182,6 @@ function LiveLyrics(p: { spring: boolean; lines: LyricLine[]; offset: number; du
   );
 }
 
-type Lights3DProps = ComponentProps<typeof Lights3D>;
-/**
- * 一层拾音灯。平时是原来的 2D 灯；打开 3D 换成画布，镜头从 2D 的样子转过去。
- * 关掉 3D 时画布先留着，等镜头转回 2D 的样子再换回原来的灯，所以开和关都是一次连续的转场。
- */
-function LightLayer({ on3d, ...rest }: Omit<Lights3DProps, "onFlat">) {
-  const [canvasOn, setCanvasOn] = useState(on3d);
-  useEffect(() => {
-    if (on3d) setCanvasOn(true);
-  }, [on3d]);
-  if (canvasOn) return <Suspense fallback={null}><Lights3D {...rest} on3d={on3d} onFlat={() => setCanvasOn(false)} /></Suspense>;
-  return (
-    <div className="light-2d">
-      <Lights palette={rest.palette} style={rest.style} playing={rest.playing} reactive={rest.reactive} thickness={rest.thickness} />
-    </div>
-  );
-}
-
 /** 助眠模式里窗下方那一句歌词：只显示正在唱的这句，换句时淡入 */
 function SleepLyric({ lines, offset }: { lines: LyricLine[]; offset: number }) {
   const { position } = usePlayhead();
@@ -229,12 +221,13 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   useLang(); // 切换语言时整页重绘
   const positionRef = usePositionRef();
   const track = now?.title ? trackKey(now) : "";
+  useEffect(() => music.reset(), [track]);
   // 这首歌单独的歌词设置：时间偏移、手动选的歌词版本
   const pref = useLyricPref(track);
   const lyrics = useLyrics(now, pref);
   const songOffset = pref.offset ?? 0;
   const palette = useAlbumPalette(artwork);
-  const scale = useStageScale();
+  const {scale,portrait,margin,gutter} = useStageScale();
   const [settings, update] = useSettings();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -377,9 +370,6 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const layout = showLyrics && showAlbum ? "both" : showAlbum ? "album" : showLyrics ? "lyrics" : "none";
   // 歌词 ⇄ 唱片：新旧两层同时淡入淡出，320ms 内完成
   const modeLayers = useCrossfade(viewMode, 320);
-  // 灯效切换：旧灯效收起、新灯效展开
-  // 关掉拾音灯也走同一套：旧灯效收起淡出，而不是直接消失
-  const lightLayers = useCrossfade(settings.lightsOn ? settings.lightStyle : "off", 420);
   const modeSegRef = useRef<HTMLDivElement>(null);
   const lightSegRef = useRef<HTMLDivElement>(null);
   // 3 秒没动鼠标就收起上下栏，只留中间；开着面板或菜单时不收
@@ -433,16 +423,16 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
     custom: settings.lyricColorMode === "custom" ? settings.lyricColor : undefined,
     lights: settings.lightsOn, solo: layout === "lyrics", gradient: bg === "gradient",
   });
-  useBackdropBeat(background, settings.backgroundBeat && !sleepOn && !ink);
+  useBackdropBeat(background, settings.backgroundBeat && !!now?.playing && !sleepOn && !ink);
 
   return (
-    <div ref={shell}
+    <div ref={shell} data-layout={!sleepOn && viewMode==="lyrics"?layout:undefined} data-portrait={portrait?"yes":"no"} data-three={d3?"yes":"no"} data-lamp={settings.lightsOn?settings.lightStyle:"off"}
       onDoubleClick={(e) => {
         // 只认背景、空白处的双击，按钮、歌词、唱片上的不算
         const el = e.target as HTMLElement;
         if (el.matches(".fs, .fs-stage, .mode-layer, .fs-dim, .fs-paper, .light-layer, .light-dim, .light-2d, canvas") || el.closest(".sleep")) fullscreen.toggle();
       }}
-      className={`fs${idle ? " is-idle" : ""}${settings.lightsOn && !ink && !vinyl && !library && !sleepOn ? " has-lights" : ""}${sleepFading ? " is-sleeping" : ""}${sleepOn ? " is-sleepmode" : ""}${ink ? " is-ink" : ""}${clear ? " is-clear" : ""}`} style={{ "--base": base } as CSSProperties}>
+      className={`fs${idle ? " is-idle" : ""}${settings.lightsOn && !ink && !vinyl && !library && !sleepOn ? " has-lights" : ""}${sleepFading ? " is-sleeping" : ""}${sleepOn ? " is-sleepmode" : ""}${ink ? " is-ink" : ""}${clear ? " is-clear" : ""}`} style={{ "--base": base, "--margin":margin+"px", "--side":Math.min(285,gutter*.6)+"px", "--cover-scale":Math.min(1.13,innerHeight/scale*.206/340), "--album-top":innerHeight/scale*.245-margin-Math.min(192,innerHeight/scale*.103)+"px" } as CSSProperties}>
       {/* 背景层：铺满整个窗口 */}
       <div className="backdrop-motion" ref={background}>
       {!hideBase && fluidShown && (
@@ -658,13 +648,15 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
             />
             ) : (
               <>
-                {lightLayers
-                  .filter((l) => l.key !== "off")
-                  .map((l) => (
-                    <div key={l.key} className={`light-layer${l.leaving ? " is-leaving" : " is-entering"}`}>
-                      <div className="light-dim">
-                        <LightLayer
-                          style={l.key as LightStyle}
+                {settings.lightsOn && (
+                  <div className="light-layer is-entering">
+                    <div className="light-dim">
+                      <Suspense fallback={null}>
+                        <Lights3D
+                          style={settings.lightStyle}
+                          tune={settings.profiles[settings.lightStyle] ?? initialTune}
+                          gpu={settings.gpuEffects} stats={settings.showMetrics} battery={settings.autoBattery}
+                          layout={layout} portrait={portrait} album={showAlbum} track={track}
                           palette={lightPalette(settings, palette)}
                           base={clear ? DEFAULT_BASE : base}
                           alpha={0.25 + (settings.lightBrightness / 100) * 0.75}
@@ -672,17 +664,18 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                           playing={!!now?.playing}
                           reactive={settings.beat}
                           on3d={d3}
-                          lines={lyrics3d ? lines : null}
+                          lines={showLyrics && lyrics.synced ? lines : null}
                           offset={offset}
                           duration={now?.durationMs ?? 0}
                           lyricScale={lyricScale(settings.lyricSize)}
                           font={`${settings.lyricWeight} 64px ${fontStack(settings.lyricFont)}`}
                           sung={sung}
-                          cover={artwork?.dataUrl ?? null}
+                          cover={showAlbum ? artwork?.dataUrl ?? null : null}
                         />
-                      </div>
+                      </Suspense>
                     </div>
-                  ))}
+                  </div>
+                )}
                 {/* 3D 时：墨晕把专辑缩小挪到左上的天空里，另外三种灯效把专辑收起来 */}
                 <section
                   className={`fs-track${showAlbum && !(d3 && !ink) ? "" : " is-hidden"}${layout === "album" ? " is-solo" : d3 && ink ? " is-ink3d" : ""}`}
@@ -726,7 +719,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                   {lyrics.status === "ready" && !lyrics.synced && (
                     <div className="plain">{lines.map((l, i) => <p key={i}>{l.text}</p>)}</div>
                   )}
-                  {lyrics.status === "ready" && lyrics.synced && <LiveLyrics spring={settings.lyricSpring} lines={lines} offset={offset} duration={now?.durationMs ?? 0} showTranslation={settings.showTranslation} showRomaji={settings.showRomaji} />}
+                  {showLyrics && !lyrics3d && lyrics.status === "ready" && lyrics.synced && <LiveLyrics spring={settings.lyricSpring} lines={lines} offset={offset} duration={now?.durationMs ?? 0} showTranslation={settings.showTranslation} showRomaji={settings.showRomaji} />}
                 </section>
               </>
             )}

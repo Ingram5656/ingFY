@@ -242,7 +242,7 @@ export default function Island() {
   const lyricRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = lyricRef.current;
-    if (!el || !settings.beat || !settings.islandLightsOn) return;
+    if (!el || !now?.playing || !settings.beat || !settings.islandLightsOn) return;
     const off = onAudioLevels((bands) => {
       let low = 0;
       for (let i = 0; i < 8; i++) low = Math.max(low, bands[i] ?? 0);
@@ -252,7 +252,7 @@ export default function Island() {
       off();
       el.style.setProperty("--beat", "0");
     };
-  }, [settings.beat, settings.islandLightsOn, open]);
+  }, [settings.beat, settings.islandLightsOn, open, now?.playing]);
 
   // ---------- 歌词 ----------
   const lyricPos = position + (pref.offset ?? 0) + (settings.lyricDelay ?? 0);

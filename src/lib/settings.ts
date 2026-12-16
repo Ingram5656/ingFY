@@ -28,7 +28,13 @@ export function withBase(s: Settings, kind: BackgroundKind, patch: Partial<BaseP
   return { baseByBg: { ...s.baseByBg, [kind]: { ...baseOf(s, kind), ...patch } } };
 }
 
+import { checkProfiles, type Profiles } from "./visuals";
+
 export interface Settings {
+  profiles: Profiles;
+  autoBattery: boolean;
+  showMetrics: boolean;
+  gpuEffects: boolean;
   smartContrast: boolean;
   lyricSpring: boolean;
   backgroundBeat: boolean;
@@ -168,6 +174,10 @@ export interface VinylPrefs {
 export type VinylLook = "classic" | "color" | "splatter" | "spots" | "split" | "swirl";
 
 export const DEFAULT_SETTINGS: Settings = {
+  profiles: {},
+  autoBattery: true,
+  showMetrics: false,
+  gpuEffects: true,
   smartContrast: true,
   lyricSpring: true,
   backgroundBeat: false,
@@ -263,6 +273,7 @@ export function decodeSettings(raw: string): Partial<Settings> {
         Array.isArray(value) !== Array.isArray(DEFAULT_SETTINGS[key])) throw new Error();
     if (typeof value === "number" && !Number.isFinite(value)) throw new Error();
   }
+  if (data.profiles) checkProfiles(data.profiles);
   const choices: Partial<Record<keyof Settings, readonly string[]>> = {
     background: ["fluid", "gradient", "image", "video", "cover"],
     viewMode: ["lyrics", "vinyl", "playlists", "albums"],

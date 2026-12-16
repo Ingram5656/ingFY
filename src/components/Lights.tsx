@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { pickGradient } from "../lib/palette";
-import { mirrored, onAudioLevels, resample, responseCoef, shapeLevel } from "../lib/audio";
+import { mirrored, music, onAudioLevels, resample, responseCoef, shapeLevel } from "../lib/audio";
 
 export type LightStyle = "ink" | "hist" | "ring" | "wave";
 /** 竖条类灯效（墨晕是单独画的） */
@@ -63,7 +63,7 @@ function BarLights({ palette, style, playing, reactive, thickness = 1, demo = fa
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    if (!reactive) {
+    if (!reactive || !playing) {
       box.classList.remove("is-live");
       return;
     }
@@ -79,7 +79,7 @@ function BarLights({ palette, style, playing, reactive, thickness = 1, demo = fa
         idle = setTimeout(() => box.classList.remove("is-live"), 1000);
       }
     };
-    const off = onAudioLevels((bands) => {
+    const off = demo ? () => {} : onAudioLevels((bands) => {
       lastReal = Date.now();
       draw(bands);
     });
@@ -115,7 +115,7 @@ function BarLights({ palette, style, playing, reactive, thickness = 1, demo = fa
       clearTimeout(idle);
       box.classList.remove("is-live");
     };
-  }, [reactive, style, n, demo]);
+  }, [reactive, style, n, demo, playing]);
 
   return (
     <div ref={boxRef} className={`lights lights--${style}${playing ? "" : " is-paused"}`} aria-hidden="true">
@@ -326,20 +326,10 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
     };
 
     // 从低音里找鼓点：比最近的平均响一截，并且离上一滴有一点间隔
-    let avg = 0;
-    let lastHit = 0;
     let lastReal = 0;
-    const off = !reactive ? () => {} : onAudioLevels((bands) => {
+    const off = demo || !reactive || !playing ? () => {} : onAudioLevels(() => {
       lastReal = performance.now();
-      if (!live.current.reactive || !live.current.playing) return;
-      let low = 0;
-      for (let i = 0; i < 8; i++) low = Math.max(low, bands[i] ?? 0);
-      const now = performance.now();
-      if (low > avg * 1.3 + 0.06 && low > 0.22 && now - lastHit > 280) {
-        lastHit = now;
-        spawn(low);
-      }
-      avg += (low - avg) * 0.08;
+      if (music.onset) spawn(music.bass);
     });
 
     // 没有真实频谱时的节奏：预览用 120 BPM，平时每秒一滴、轻重交替；关掉"跟着节拍"时更慢
@@ -353,7 +343,7 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
       const now = performance.now();
       const L = live.current;
       const silent = now - lastReal > 1000;
-      if (L.playing && (silent || !L.reactive) && now >= nextBeat) {
+      if (L.playing && ((silent && L.demo) || !L.reactive) && now >= nextBeat) {
         const k = beatNo++ % 4;
         if (L.demo && L.reactive) {
           if (k === 0 || k === 2 || rnd(beatNo * 7.3) > 0.55) spawn(k === 0 || k === 2 ? 0.9 : 0.4);
@@ -367,7 +357,7 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
       if (ts - lastDraw < 32) return;
       lastDraw = ts;
       const t = now / 1000;
-      while (drops.length && t - drops[0].born > drops[0].life) drops.shift();
+      for (let i=drops.length-1;i>=0;i--) if (t-drops[i].born >= drops[i].life) drops.splice(i,1);
       if (!drops.length) {
         if (dirty) g.clearRect(0, 0, w, h);
         dirty = false;
@@ -395,7 +385,7 @@ function InkLights({ playing, reactive, thickness = 1, demo = false }: Props) {
       off();
       ro.disconnect();
     };
-  }, [reactive]);
+  }, [reactive, playing]);
 
   return (
     <div ref={boxRef} className={`lights lights--ink${playing ? "" : " is-paused"}`} aria-hidden="true">

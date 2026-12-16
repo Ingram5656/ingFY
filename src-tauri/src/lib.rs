@@ -159,6 +159,21 @@ fn saved_desktop_pos(app: &AppHandle, win: &WebviewWindow) -> Option<PhysicalPos
     on_screen.then(|| PhysicalPosition::new(x, y))
 }
 
+/// 仅在 Windows 明确返回未接交流电时自动切换到节能档。
+#[tauri::command]
+fn on_battery() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut status = SYSTEM_POWER_STATUS::default();
+        unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// 拾音灯的反应速度（0~100），后端平滑频谱时用
 #[tauri::command]
 fn set_light_response(value: u8) {
@@ -1212,6 +1227,7 @@ pub fn run() {
             suspend_shortcuts,
             set_light_response,
             audio::audio_demand,
+            on_battery,
             cache_size,
             clear_cache,
             lyrics_options,

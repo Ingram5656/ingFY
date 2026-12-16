@@ -1,7 +1,7 @@
 import type { LightStyle } from "../components/Lights";
 import type { LyricLine } from "./types";
 import { mirrored, resample } from "./audio";
-import { findLineIndex, lineProgress } from "./lrc";
+import type { Tune } from "./visuals";
 
 /**
  * 拾音灯的 3D 模式：整幅画在一张画布上。
@@ -21,6 +21,22 @@ interface Cam {
 }
 
 export interface SceneProps {
+  tune:Tune;
+  tier:number;
+  kick:number;
+  bass:number;
+  mid:number;
+  treble:number;
+  drive:number;
+  onset:boolean;
+  line:number;
+  progress:number;
+  word:number;
+  wordPulse:number;
+  linePulse:number;
+  layout:"both"|"album"|"lyrics"|"none";
+  portrait:boolean;
+  album:boolean;
   style: LightStyle;
   /** 拾音灯配色（专辑色或自定义渐变） */
   palette: string[];
@@ -84,8 +100,6 @@ interface Tok {
   a: number;
   b: number;
   w: number;
-  /** 2D 列表里这个词左边到行首的距离 */
-  left: number;
   /** 英文单词：竖排时侧过来写 */
   latin: boolean;
 }
@@ -129,18 +143,14 @@ export class Scene3D {
 
   // ---- 音乐 ----
   private hist: { t: number; b: number[] }[] = [];
-  private lastReal = -1e9;
   private kickEnv = 0;
   private hhEnv = 0;
   private midEnv = 0;
-  private avgLow = 0;
   private lastBeat = -1e9;
-  private lastHit = -1e9;
-  private simT = 0;
-  private simBeat = 0;
   private nextSim = 0;
+  private peaks = new Float32Array(96);
+  velocity = 0;
 
-  // ---- 墨晕 ----
   private drops: Drop[] = [];
   private seed = Math.floor(Math.random() * 1e5);
   private layer: HTMLCanvasElement | null = null;
@@ -165,21 +175,9 @@ export class Scene3D {
   private coverAt = -1e9;
   /** 这一帧封面在屏幕上的中心和半径（舞台坐标）；歌词绕着它排。没画封面时是 null */
   private coverC: number[] | null = null;
-  /** 歌词用的，跟着 coverC 慢慢挪，免得封面一转歌词跟着抖 */
-  private ringC: number[] | null = null;
-
-  // ---- 歌词 ----
   private linesRef: LyricLine[] | null = null;
   private lastFont = "";
   private toks = new Map<number, Tok[]>();
-  private curTo = -1;
-  private curFrom = -1;
-  private curAt = -1e9;
-  private page = 0;
-  private prevPage = -1;
-  private pageAt = -1e9;
-  private sungLine = -2;
-  private sungAt = new Map<number, number>();
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -212,29 +210,16 @@ export class Scene3D {
   }
 
   /** 后端推来的一帧频谱（64 段，已经按灵敏度换算过） */
-  pushBands(b: number[]) {
-    const now = performance.now();
-    const t = now / 1000;
-    this.lastReal = now;
-    this.hist.push({ t, b });
-    while (this.hist.length > 2 && t - this.hist[0].t > 1.6) this.hist.shift();
-    if (!this.props.reactive || !this.props.playing) return;
-    let low = 0;
-    for (let i = 0; i < 8; i++) low = Math.max(low, b[i] ?? 0);
-    let hh = 0;
-    for (let i = 44; i < 64; i++) hh += b[i] ?? 0;
-    let mid = 0;
-    for (let i = 16; i < 40; i++) mid += b[i] ?? 0;
-    this.hhEnv = Math.max(this.hhEnv * 0.6, Math.min(1, (hh / 20) * 2.2));
-    this.midEnv += (Math.min(1, (mid / 24) * 1.6) - this.midEnv) * 0.25;
-    // 从低音里找鼓点：比最近的平均响一截，并且离上一下有一点间隔
-    if (low > this.avgLow * 1.3 + 0.06 && low > 0.22 && now - this.lastHit > 280) {
-      this.lastHit = now;
-      this.lastBeat = t;
-      this.kickEnv = Math.max(this.kickEnv, Math.min(1, 0.45 + low * 0.6));
-      this.spawnDrop(low, t);
-    }
-    this.avgLow += (low - this.avgLow) * 0.08;
+  pushBands(b:number[], now:number) {
+    const t=now/1000;
+    this.hist.push({t,b:b.slice()});
+    while(this.hist.length>2 && (t-this.hist[0].t>1.6 || this.hist.length>75))this.hist.shift();
+  }
+
+  resetAudio(){
+    this.hist.length=0;
+    this.drops.length=0;
+    this.peaks.fill(0);
   }
 
   private spawnDrop(strength: number, t: number) {
@@ -244,38 +229,14 @@ export class Scene3D {
     if (this.drops.length > 18) this.drops.shift();
   }
 
-  private live(now: number): boolean {
-    return this.props.reactive && this.props.playing && now - this.lastReal < 1000;
-  }
-
-  /** dt 秒之前的频谱，换算成这种灯效的 n 根灯。没有真实声音时用一段缓慢的起伏代替（和 2D 的呼吸动画一个意思） */
+  // Use the exact same smoothed bands as 2D, delayed for the rows farther away.
   private levels(kind: "hist" | "ring" | "wave", n: number, dt: number, now: number): number[] {
-    if (this.live(now)) {
-      const t = now / 1000 - dt;
-      let b = this.hist[0]?.b ?? [];
-      for (let i = this.hist.length - 1; i >= 0; i--) {
-        if (this.hist[i].t <= t) {
-          b = this.hist[i].b;
-          break;
-        }
-      }
-      if (!b.length) return new Array<number>(n).fill(0);
-      return kind === "hist" ? resample(b, n) : mirrored(b, n, kind === "ring");
-    }
-    const t = this.simT - dt;
-    const slow = this.props.reactive ? 1 : 0.3;
-    const out = new Array<number>(n);
-    for (let i = 0; i < n; i++) {
-      const lv =
-        kind === "hist"
-          ? Math.max(0.1, Math.exp(-i / (n * 0.46)) * (0.65 + 0.35 * Math.abs(Math.sin(i * 0.9))))
-          : kind === "ring"
-            ? Math.abs(Math.sin(i * 0.35) * 0.6 + Math.sin(i * 0.11 + 2) * 0.4)
-            : Math.abs(Math.sin(i * 0.42) * 0.7 + Math.sin(i * 0.17 + 1) * 0.3);
-      const dur = 0.8 + (i % 4) * 0.15;
-      out[i] = lv * (0.75 + 0.25 * Math.sin(((t * slow) / dur) * Math.PI + ((i * 0.37) % 1.4) * 2));
-    }
-    return out;
+    const t = now / 1000 - dt;
+    let i = this.hist.length - 1;
+    while (i > 0 && this.hist[i].t > t) i--;
+    if (i < 0) return new Array<number>(n).fill(0);
+    const b = this.hist[i].b;
+    return kind === "hist" ? resample(b, n) : mirrored(b, n, kind === "ring");
   }
 
   // ---------------- 配色、相机 ----------------
@@ -376,6 +337,7 @@ export class Scene3D {
    * blurPx 和 shadowBlur 的数值是一个意思
    */
   private glowPass(draw: (q: G) => void, blurPx: number) {
+    if(!this.props.tier||this.props.tune.glow===0)return;
     const f = 0.25;
     const w = Math.max(1, Math.round(this.canvas.width * f));
     const h = Math.max(1, Math.round(this.canvas.height * f));
@@ -400,6 +362,7 @@ export class Scene3D {
     const g = this.g;
     g.save();
     g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha*=this.props.tune.glow/100;
     g.drawImage(B, 0, 0, this.canvas.width, this.canvas.height);
     g.restore();
   }
@@ -435,8 +398,13 @@ export class Scene3D {
   // ---------------- 专辑封面 ----------------
 
   /** 当前要画的封面；换歌时新图加载好了才换，旧的淡出 */
-  private cover(t: number): { img: HTMLImageElement | null; prev: HTMLImageElement | null; fade: number } {
+  private cover(): { img: HTMLImageElement | null; prev: HTMLImageElement | null; fade: number } {
+    const t = this.last / 1000;
     const src = this.props.cover ?? "";
+    if (!this.props.album) {
+      this.coverSrc = "";
+      this.coverPrev = this.coverImg = this.coverNext = null;
+    }
     if (src !== this.coverSrc) {
       this.coverSrc = src;
       if (src) {
@@ -535,8 +503,8 @@ export class Scene3D {
   }
 
   /** 画封面（新旧交替时两张一起），记下它在屏幕上的位置给歌词用 */
-  private drawCover(t: number, k: number, pt: (a: number, b: number, grow: number) => P4, opt: { glow?: number; mirror?: boolean } = {}) {
-    const { img, prev, fade } = this.cover(t);
+  private drawCover(k: number, pt: (a: number, b: number, grow: number) => P4, opt: { glow?: number; mirror?: boolean } = {}) {
+    const { img, prev, fade } = this.cover();
     const pop = 1 + 0.035 * this.kickEnv;
     if (prev) this.card(prev, (a, b) => pt(a, b, pop * (1 + 0.08 * fade)), k * (1 - fade), opt);
     if (img) this.card(img, (a, b) => pt(a, b, pop * (0.9 + 0.1 * fade)), k * fade, opt);
@@ -554,7 +522,7 @@ export class Scene3D {
   private drawHist(t: number, k: number, now: number) {
     const g = this.g;
     const N = Math.max(16, Math.min(96, Math.round(48 / this.props.thickness)));
-    const ROWS = 9;
+    const ROWS = [3,6,9][this.props.tier];
     const BW = (W - 80 - (N - 1) * 6) / N;
     const STEP = BW + 6;
     const Y0 = -H / 2;
@@ -562,7 +530,7 @@ export class Scene3D {
     const GAPZ = 80;
     const f = 1200;
     const L = (a: number, b: number) => a + (b - a) * k;
-    const sway = this.props.reduce ? 0 : 1;
+    const sway = this.props.reduce ? 0 : this.props.tune.camera / 50;
     const kk = this.kickEnv;
     const cam = this.view({ yaw: L(0, -0.34 + 0.1 * Math.sin(t * 0.25) * sway) + this.yaw * k, pitch: L(0, 0.25), D: L(f, f * 1.5), f, tx: 0, ty: L(0, -150), tz: L(0, 250), cx: W / 2, cy: L(H / 2, H * 0.53) });
     const quad = (pts: Pt[], fill: string | CanvasGradient) => {
@@ -577,7 +545,7 @@ export class Scene3D {
     if (k > 0.02) {
       const far = cam.p(-21000, Y0, 60000);
       const yH = far[1];
-      const sx = far[0];
+      const sx = this.props.lines ? x0 + fw*.13 : far[0];
       const sr = 110 * (1 + 0.04 * kk);
       // 天边的雾光：越靠近地平线越亮
       const sky = g.createLinearGradient(0, yH - 300, 0, yH);
@@ -674,6 +642,10 @@ export class Scene3D {
     for (let r = 0; r < (k > 0.01 ? ROWS : 1); r++) rows.push(this.levels("hist", N, r * 0.1, now));
     const leftFar = cam.p(-600, Y0, 0)[2] > cam.p(600, Y0, 0)[2];
     const X = (i: number) => -W / 2 + 40 + BW / 2 + i * STEP;
+    if(this.props.tune.words && this.props.lines) {
+      const i=Math.floor(this.props.progress*(N-1));
+      rows[0][i]=Math.min(1,rows[0][i]+this.props.wordPulse*.36);
+    }
     const hOf = (r: number, i: number) => Math.max(0.02, rows[r][i]) * AREA;
     const rowA = (r: number) => (r === 0 ? 1 : k * Math.pow(1 - r / ROWS, 1.2));
 
@@ -726,9 +698,20 @@ export class Scene3D {
 
     // 鼓点来时一道亮从最前排往后一排排传过去
     const beat = Math.min(1, t - this.lastBeat);
+    if(k>.1){
+      g.save();
+      g.lineWidth=3;
+      for(let i=0;i<N;i++){
+        const h=this.peaks[i]=Math.max(hOf(0,i)+6,this.peaks[i]-this.frameDelta*310);
+        const a=cam.p(X(i)-BW*.43,Y0+h,-5),b=cam.p(X(i)+BW*.43,Y0+h,-5);
+        g.strokeStyle=this.palAt(i/N,k*.86,.5);
+        g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke();
+      }
+      g.restore();
+    }
     const sweepR = beat * ROWS * 1.4;
     const sweepA = (1 - beat) * k;
-    const A0 = 0.8 * this.props.alpha;
+    const A0 = (0.73+.13*this.midEnv) * this.props.alpha;
     for (let r = rows.length - 1; r >= 0; r--) {
       const z0 = r * GAPZ * k;
       const z1 = z0 + BW * k;
@@ -836,7 +819,7 @@ export class Scene3D {
       const cx = 40;
       const cy = 70 + bob;
       const cz = 520;
-      this.drawCover(t, k, (a, b, s) => cam.p(cx + a * S * s * Math.cos(rot), cy + b * S * s, cz + a * S * s * Math.sin(rot)), { glow: 40 + 30 * kk });
+      this.drawCover(k, (a, b, s) => cam.p(cx + a * S * s * Math.cos(rot), cy + b * S * s, cz + a * S * s * Math.sin(rot)), { glow: 40 + 30 * kk });
     }
   }
   /** 光尘：慢慢往上飘，高音来时亮一下；离镜头近的是大而虚的光斑 */
@@ -853,6 +836,7 @@ export class Scene3D {
   }
   private mote(cam: Cam, m: { x: number; z: number; y0: number; sp: number; s: number; u: number; ph: number }, t: number, k: number, near: boolean) {
     const g = this.g;
+    if(m.u>this.props.tune.particles*.01*(.3+.35*this.props.tier))return;
     const y = (m.y0 + t * m.sp) % 760;
     const p = cam.p(m.x + 30 * Math.sin(t * 0.5 + m.ph), -450 + y, m.z);
     if (p[2] < 200) return;
@@ -888,10 +872,14 @@ export class Scene3D {
     const kk = this.kickEnv;
     const hh = this.hhEnv;
     const b = this.levels("ring", N, 0, now);
+    if(this.props.tune.words&&this.props.lines){
+      const sung=Math.floor(this.props.progress*(N-1));
+      b[sung]=Math.min(1,b[sung]+this.props.wordPulse*.6);
+    }
     // 放平的角度、自转（关掉 3D 时转回正位）、整体下移一点给星球和光柱让位置
     const th = k * 1.03;
-    const spin = this.props.reduce ? 0 : ((t * 0.12 + Math.PI) % (Math.PI * 2)) - Math.PI;
-    const phi = (spin + this.yaw) * k;
+    const spin = this.props.reduce ? 0 : .48*Math.sin(t*.24)*this.props.tune.camera/70;
+    const phi = Math.min(.95,Math.max(-.95,spin+this.yaw))*k;
     const cph = Math.cos(phi);
     const sph = Math.sin(phi);
     const cth = Math.cos(th);
@@ -986,7 +974,7 @@ export class Scene3D {
     const pc = P(0, 0, wc);
     const zc = pc[2];
     // 有封面时圆心浮起的是封面卡片：跟着圆环一起自转、跟着拖动转；台面里有倒影
-    const hasCover = !!this.cover(t).img || !!this.cover(t).prev;
+    const hasCover = !!this.cover().img || !!this.cover().prev;
     const planet = (mirror: boolean) => {
       if (hasCover) {
         const S = 86;
@@ -998,9 +986,9 @@ export class Scene3D {
           circle(R0);
           g.clip();
           g.filter = this.blur(6);
-          this.drawCover(t, k * 0.22, pt, { mirror: true });
+          this.drawCover(k * 0.22, pt, { mirror: true });
           g.restore();
-        } else this.drawCover(t, k, pt, { glow: 50 + 30 * kk });
+        } else this.drawCover(k, pt, { glow: 50 + 30 * kk });
         return;
       }
       const c = mirror ? P(0, 0, -wc * 0.8) : pc;
@@ -1057,6 +1045,7 @@ export class Scene3D {
     };
     if (k > 0.02)
       for (const d of this.dust) {
+        if(d.u>this.props.tune.particles*.01*(.3+.35*this.props.tier))continue;
         const a = d.a + (t * 26) / Math.pow(d.r / 10, 1.2);
         const p = P(Math.sin(a) * d.r, Math.cos(a) * d.r, 8 + d.w);
         if (p[2] > zc) speck(d, p);
@@ -1140,7 +1129,7 @@ export class Scene3D {
   private drawWave(t: number, k: number, now: number) {
     const g = this.g;
     const N = 40;
-    const ROWS = 12;
+    const ROWS = [4,8,12][this.props.tier];
     const X0 = -W / 2 + 66;
     const DX = (W - 132) / (N - 1);
     const CY = H / 2 - H * 0.47;
@@ -1149,7 +1138,7 @@ export class Scene3D {
     const f = 1200;
     const TH = 12 * this.props.thickness;
     const L = (a: number, b: number) => a + (b - a) * k;
-    const sway = this.props.reduce ? 0 : 1;
+    const sway = this.props.reduce ? 0 : this.props.tune.camera / 50;
     const kk = this.kickEnv;
     const { x0, fw } = this;
     const yEnd = this.y0 + this.fh;
@@ -1254,6 +1243,13 @@ export class Scene3D {
       const A = (r === 0 ? 1 : k * Math.pow(1 - r / ROWS, 1.3)) * A0;
       if (A < 0.004) continue;
       const b = this.levels("wave", N, r * 0.09, now);
+      for(let i=0;i<N;i++) {
+        const distance=Math.abs(i/(N-1)-.5);
+        const front=t-this.lastBeat-distance-r*.055;
+        const crest=Math.exp(-front*front*105)*.22;
+        const lyric=this.props.tune.words&&this.props.lines?this.props.wordPulse*Math.exp(-Math.abs(this.props.progress-i/(N-1))*20)*.25:0;
+        b[i]=clamp(b[i]*.64+((b[i-1]??b[i])+(b[i+1]??b[i]))*.18+crest+lyric);
+      }
       const z = r * GAPZ * k;
       // 最前面三排的光一次画完，垫在这三排下面
       if (r === Math.min(2, (k > 0.01 ? ROWS : 1) - 1))
@@ -1317,9 +1313,9 @@ export class Scene3D {
       const at = (a: number, b: number, s: number, flip: number) => cam.p(a * S * s * Math.cos(rot), CY + (cy - CY) * flip + b * S * s * flip, cz + a * S * s * Math.sin(rot));
       g.save();
       g.filter = this.blur(5);
-      this.drawCover(t, k * 0.22, (a, b, s) => at(a, b, s, -1), { mirror: true });
+      this.drawCover(k * 0.22, (a, b, s) => at(a, b, s, -1), { mirror: true });
       g.restore();
-      this.drawCover(t, k, (a, b, s) => at(a, b, s, 1), { glow: 40 + 30 * kk });
+      this.drawCover(k, (a, b, s) => at(a, b, s, 1), { glow: 40 + 30 * kk });
     }
   }
 
@@ -1368,7 +1364,7 @@ export class Scene3D {
   }
   private drawInk(t: number, k: number) {
     const g = this.g;
-    const sway = this.props.reduce ? 0 : 1;
+    const sway = this.props.reduce ? 0 : this.props.tune.camera / 50;
     const L = (a: number, b: number) => a + (b - a) * k;
     const cam = this.camera(L(0, -0.05 + 0.05 * Math.sin(t * 0.12) * sway) + this.yaw * k * 0.3, L(Math.PI / 2 - 0.0001, 0.2), L(13, 9), L(1720, 950), W / 2, H * L(0.5, 0.74));
     const kick = this.kickEnv;
@@ -1527,7 +1523,7 @@ export class Scene3D {
         const p = age / LIFE;
         const R = r0 * (0.2 + 0.95 * grow + 0.25 * p);
         const fade = Math.pow(1 - p, 1.6) * (1 - 0.35 * k);
-        const col = INK[Math.floor(rnd(n * 9.1) * 3)];
+        const col = this.props.tune.tint && n%3===0 ? this.props.palette[1] : INK[Math.floor(rnd(n * 9.1) * 3)];
         const ph = [1, 2, 3, 4, 5, 6].map((j) => rnd(n * 7.7 + j) * 6.283);
         const sc = cam.p(x, 0, z)[3];
         const blot = (rr: number, ox: number, oz: number, rough: number, sd: number) => {
@@ -1748,10 +1744,7 @@ export class Scene3D {
   }
 
   // ---------------- 歌词 ----------------
-  // 直方图 / 圆环 / 声波：只显示正在唱的这一句，横着铺开在画面里；每个字（英文是每个词）大小、高低、歪斜、远近都不一样，轻轻浮动。
-  //   唱完换句：旧的一句散开淡掉，新的一句从远处一个字一个字飘到位。
-  // 墨晕：像写书法——竖排，从上往下一个字一个字写出来，一句一列，新的一列写在左边；写过的几列留在右边，越旧墨色越淡。
-  // 关着 3D 时不画（2D 的歌词是界面上原来那一列）；打开时每个字从列表里的位置飞到空中的位置
+  // 封面上方按字宽排弧线，长句在接近中间的词边界折行。墨晕保留前面三列。
   private tokens(i: number, text: string): Tok[] {
     const hit = this.toks.get(i);
     if (hit) return hit;
@@ -1762,7 +1755,7 @@ export class Scene3D {
     let cur = "";
     let start = 0;
     const flush = (end: number) => {
-      if (cur) out.push({ text: cur, a: start, b: end, w: g.measureText(cur).width, left: g.measureText(chars.slice(0, start).join("")).width, latin: true });
+      if (cur) out.push({ text: cur, a: start, b: end, w: g.measureText(cur).width, latin: true });
       cur = "";
     };
     chars.forEach((ch, c) => {
@@ -1774,7 +1767,7 @@ export class Scene3D {
         if (prev) prev.b = c + 1;
       } else if (CJK.test(ch) || /[぀-ヿ]/.test(ch)) {
         flush(c);
-        out.push({ text: ch, a: c, b: c + 1, w: g.measureText(ch).width, left: g.measureText(chars.slice(0, c).join("")).width, latin: false });
+        out.push({ text: ch, a: c, b: c + 1, w: g.measureText(ch).width, latin: false });
       } else {
         if (!cur) start = c;
         cur += ch;
@@ -1784,182 +1777,112 @@ export class Scene3D {
     this.toks.set(i, out);
     return out;
   }
-  private drawLyrics(t: number, k: number, at: number) {
-    const lines = this.props.lines;
-    if (lines !== this.linesRef || this.lastFont !== this.props.font) {
-      this.lastFont = this.props.font;
-      this.linesRef = lines;
-      this.toks.clear();
-      this.curTo = this.curFrom = -1;
-      this.curAt = this.pageAt = -1e9;
-      this.page = 0;
-      this.prevPage = -1;
+  invalidateText(){this.toks.clear();}
+  private drawLyrics(k:number) {
+    const p=this.props, lines=p.lines,n=p.line,g=this.g;
+    if(!lines||n<0||!lines[n]||k<.1)return;
+    if(this.lastFont!==p.font||this.linesRef!==lines){
+      this.linesRef=lines;this.lastFont=p.font;this.toks.clear();
     }
-    // 2D 的歌词是界面上原来那一列，这里从它淡出的地方接上
-    const show = clamp((k - 0.1) / 0.45);
-    if (!lines || !lines.length || show <= 0) return;
-    const g = this.g;
-    const inkW = this.props.style === "ink" ? 1 : 0;
-    const f = 1200;
-    // 一次只显示一句
-    const PAGE = 1;
-    const sway = this.props.reduce ? 0 : 1;
-    const LS = this.props.lyricScale;
-    const ease = (x: number) => 1 - Math.pow(1 - clamp(x), 3);
-    const lerp = (a: number, b: number) => a + (b - a) * k;
-    const n = findLineIndex(lines, at);
-    if (n !== this.curTo) {
-      const was = this.curFrom + (this.curTo - this.curFrom) * ease((t - this.curAt) / 0.7);
-      // 拖进度条跳了好几句：不一句句滑过去，直接到位
-      this.curFrom = Math.abs(n - was) > 3 ? n : was;
-      this.curTo = n;
-      this.curAt = t;
-    }
-    const cur = this.props.reduce ? n : this.curFrom + (n - this.curFrom) * ease((t - this.curAt) / 0.7);
-    const page = Math.floor(Math.max(0, n) / PAGE);
-    if (page !== this.page) {
-      this.prevPage = this.page;
-      this.page = page;
-      this.pageAt = t;
-    }
-    const tp = t - this.pageAt;
-    const pin = this.props.reduce ? 1 : clamp(tp / 0.6);
-    const pout = this.props.reduce ? 1 : clamp(tp / 0.4);
-    if (n !== this.sungLine) {
-      this.sungLine = n;
-      this.sungAt.clear();
-    }
-    const prog = n >= 0 ? lineProgress(lines, n, at, this.props.duration) : 0;
-    g.save();
-    g.textBaseline = "middle";
-    g.textAlign = "center";
-    // 歌词自己的镜头：只跟着左右转，所以远近不同的字会错开
-    const cam = this.view({ yaw: (0.06 * Math.sin(t * 0.23) * sway + this.yaw * 0.6) * k, pitch: 0, D: f + 500, f, tx: 0, ty: 0, tz: 500, cx: W / 2, cy: H / 2 });
-    const place = (sx: number, sy: number, z: number) => cam.p(((sx - W / 2) * (f + z)) / f, ((H / 2 - sy) * (f + z)) / f, z);
-    const ROWY = 300;
-    // 有封面时歌词绕着它排：跟着封面在屏幕上的位置慢慢挪（封面一直在转，直接跟会抖）
-    if (this.coverC && !inkW) {
-      const [cx, cy, cr] = this.coverC;
-      const want = [cx, cy + 20, Math.max(340, cr + 250), Math.max(180, cr + 95)];
-      const r0 = this.ringC;
-      this.ringC = r0 ? r0.map((v, j) => v + (want[j] - v) * 0.06) : want;
-    } else this.ringC = null;
-    const ring = this.ringC;
-    const COLA = [1, 0.62, 0.4, 0.22];
-    const dark = [29, 26, 22];
-    for (let i = Math.floor(cur) - 3; i <= Math.floor(cur) + 4; i++) {
-      if (i < 0 || i >= lines.length) continue;
-      const text = lines[i].text;
-      const toks = this.tokens(i, text);
-      if (!toks.length) continue;
-      const total = Array.from(text).length;
-      const rel = i - cur;
-      const act = Math.max(0, 1 - Math.abs(rel));
-      // 2D 列表里的位置（飞出来的起点）
-      const sc2 = (0.62 + 0.38 * act) * LS;
-      const cy2 = 364 + rel * 95.5 * LS;
-      // 铺开的那一句：是正在进来还是正在出去
-      const pg = Math.floor(i / PAGE);
-      const onPage = pg === this.page;
-      const leaving = pg === this.prevPage && pout < 1;
-      const lineA = i === n ? -1 : i < n ? 0.5 : 0.3;
-      const sumW = toks.reduce((s, tk) => s + tk.w + (tk.latin ? F * 0.4 : 0), 0);
-      const base = Math.min(124 / F, (1150 * 0.86) / sumW) * LS;
-      // 书法：第几列（0 是正在写的那列，往右是写过的）
-      const col = -rel;
-      const fl = Math.floor(col);
-      const colA = col <= -1 || col >= 4 ? 0 : col < 0 ? col + 1 : col >= 3 ? COLA[3] * (4 - col) : COLA[fl] + (COLA[fl + 1] - COLA[fl]) * (col - fl);
-      const colLen = toks.reduce((s, tk) => s + (tk.latin ? tk.w + 20 : 74), 0);
-      const colS = Math.min(1.16 * LS, 640 / colLen);
-      if (inkW ? colA <= 0 : !onPage && !leaving) continue;
-      let cumS = 0;
-      let cumC = 0;
-      toks.forEach((tk, c) => {
-        const R = (q: number) => rnd(i * q + c * (q * 0.137 + 1.1));
-        const filled = prog * total;
-        const pr = i < n ? 1 : i > n ? 0 : clamp((filled - tk.a) / Math.max(1, tk.b - tk.a));
-        let since = -1;
-        if (i === n && pr > 0) {
-          if (!this.sungAt.has(c)) this.sungAt.set(c, t);
-          since = t - this.sungAt.get(c)!;
+    const ink=p.style==="ink", interaction=p.tune.words&&!p.reduce;
+    const opacity=clamp((k-.1)/.5);
+    g.save();g.textBaseline="middle";g.textAlign="center";
+    for(let col=0;col<(ink?4:1);col++){
+      const i=n-col;
+      if(i<0)break;
+      const text=lines[i].text, toks=this.tokens(i,text);
+      if(!toks.length)continue;
+      const filled=col?Infinity:p.progress*Array.from(text).length;
+      const spacing=15;
+      const total=toks.reduce((a,v)=>a+v.w+spacing,0);
+      const height=toks.reduce((a,v)=>a+(v.latin?v.w+20:76),0);
+      const cover=this.coverC;
+      const center=cover?Math.max(630,Math.min(810,cover[0])):720;
+      const long=total>1660;
+      let split=toks.length, firstWidth=total;
+      if(!ink && total>1960){
+        let width=0;
+        for(let j=0;j<toks.length-1;j++){
+          width+=toks[j].w+spacing;
+          if(Math.abs(width-total/2)<Math.abs(firstWidth-total/2)){
+            firstWidth=width;split=j+1;
+          }
         }
-        const x2 = 540 + (tk.left + tk.w / 2) * sc2;
-        // 铺开：字按宽度均匀摊在整个画面上，再各自乱一点
-        const span = tk.w + (tk.latin ? F * 0.4 : 0);
-        const wide = tk.w > F * 1.6;
-        let aS = 0;
-        let zAdd = 0;
-        if (onPage) {
-          const q = ease((pin - R(29) * 0.35) / 0.65);
-          aS = q;
-          zAdd = (1 - q) * 1000;
-        } else if (leaving) {
-          aS = (1 - pout) * (1 - pout);
-          zAdd = -pout * 150;
-        }
-        aS *= lineA < 0 ? 0.42 + 0.58 * pr : lineA;
-        const uu = (cumS + span / 2) / sumW;
-        const bobY = 9 * Math.sin(t * 0.9 + i * 2.1 + c * 1.3) * sway;
-        let ps: P4;
-        let lean = 0;
-        if (ring) {
-          // 绕着封面：从左边经过头顶到右边，像一道彩虹；每个字离封面远近不一
-          const th = Math.PI + 0.42 - (Math.PI + 0.84) * (uu + (R(13) - 0.5) * 0.3 * (span / sumW));
-          const rr = 1 + (R(17) - 0.5) * 0.32;
-          ps = place(ring[0] + Math.cos(th) * ring[2] * rr, ring[1] - Math.sin(th) * ring[3] * rr + bobY, -60 + R(19) * 420 + zAdd);
-          lean = -(th - Math.PI / 2) * 0.32;
-        } else
-          ps = place(
-            145 + uu * 1150 + (R(13) - 0.5) * 0.42 * ((span / sumW) * 1150),
-            ROWY + (R(17) - 0.5) * 150 + bobY,
-            -140 + R(19) * 700 + zAdd,
-          );
-        cumS += span;
-        const scS = base * (ring ? 0.82 : 1) * (wide ? 0.7 + 0.45 * R(31) : 0.55 + 1.05 * R(31)) * ps[3];
-        const rotS = lean + (R(23) - 0.5) * (wide ? 0.4 : ring ? 0.6 : 0.84) + 0.035 * Math.sin(t * 0.6 + c * 2 + i) * sway;
-        // 书法：竖着往下排，每个字略有大小、左右的出入；英文单词侧过来写
-        const adv = (tk.latin ? tk.w + 20 : 74) * colS;
-        const pc = place(1052 + col * 98 + (R(37) - 0.5) * 9, 122 - 37 * colS + cumC + adv / 2 + 3 * Math.sin(t * 0.7 + i + c * 0.8) * sway, Math.max(0, col) * 70);
-        cumC += adv;
-        const scC = colS * (0.92 + 0.2 * R(41)) * pc[3] * (1 + 0.2 * (i === n ? 1 - pr : 0));
-        const rotC = (R(43) - 0.5) * 0.12 + (tk.latin ? Math.PI / 2 : 0);
-        const aC = colA * (i < n ? 1 : Math.pow(pr, 0.6));
-        // 唱到这个字的那一下往上跳一下、放大一点（书法里不跳，是写出来的）
-        const bump = !inkW && since >= 0 && since < 0.45 ? Math.sin((Math.PI * since) / 0.45) * k : 0;
-        const al = Math.min(1, (inkW ? aC : aS) * show);
-        if (al < 0.01) return;
-        if (!inkW) {
-          const on = i === n ? 1 : 0;
-          g.shadowColor = on ? this.palAt(0, 0.55) : this.baseAt(0.4, 0.5 * k);
-          g.shadowBlur = (on ? 16 + 10 * k : 12) * this.px;
-        } else if (since >= 0 && since < 0.7) {
-          // 刚写下去的字墨还是湿的，边上洇一圈
-          g.shadowColor = `rgba(27,29,28,${0.7 * (1 - since / 0.7) * k})`;
-          g.shadowBlur = 9 * this.px;
-        } else g.shadowBlur = 0;
-        const p3 = inkW ? pc : ps;
+      }
+      const wrapped=split<toks.length;
+      // Keep both baselines below the visible toolbar, including when the
+      // camera tilts and the album rises towards the top of the stage.
+      const top = 106;
+      const bottom = cover ? Math.max(top + 86, Math.min(324, cover[1] - cover[2] - 12)) : 412;
+      const scale = Math.min(1.38 * p.lyricScale, (long ? 1170 : 1060) / Math.max(firstWidth, total - firstWidth),
+        (bottom - top) / (wrapped ? 164 : 86));
+      const colScale=Math.min(1.16*p.lyricScale,610/height);
+      const start = (top + bottom) / 2;
+      let acc=0;
+      for(let j=0;j<toks.length;j++){
+        const tk=toks[j];
+        if(j===split)acc=0;
+        const progress=clamp((filled-tk.a)/Math.max(1,tk.b-tk.a));
+        const edge=interaction&&col===0&&progress>0&&progress<1;
+        const adv=ink?(tk.latin?tk.w+20:76)*colScale:(tk.w+spacing)*scale;
+        const off=acc+adv*.5;acc+=adv;
         g.save();
-        g.translate(lerp(x2, p3[0]), lerp(cy2, p3[1]) - 12 * bump);
-        g.rotate((inkW ? rotC : rotS) * k);
-        const sc = lerp(sc2, inkW ? scC : scS) * (1 + 0.22 * bump);
-        g.scale(sc, sc);
-        const rgb = inkW ? dark : i === n ? this.props.sung.map((v) => 255 + (v - 255) * pr) : [255, 255, 255];
-        g.font = inkW && k > 0.5 ? BRUSH : this.props.font;
-        g.fillStyle = rgba(rgb, al);
-        g.fillText(tk.text, 0, 0);
+        if(ink) {
+          g.translate(960+col*108,145+off);
+          if(tk.latin)g.rotate(Math.PI/2);
+          g.scale(colScale,colScale);
+          g.font=BRUSH;
+          g.globalAlpha=opacity*[.3,.54,.30,.14][col];
+          g.strokeStyle="#f6efe5";g.lineWidth=3;
+          g.fillStyle="#252924";
+          g.strokeText(tk.text,0,0);
+          g.globalAlpha*=col?1:.62;
+          g.fillText(tk.text,0,0);
+          if(col===0){
+            g.globalAlpha=opacity;
+            g.beginPath();
+            const w=Math.max(tk.w,64);
+            if(tk.latin)g.rect(-w*.5,-48,w*progress,96);
+            else g.rect(-w*.65,-42,w*1.3,84*progress);
+            g.clip();
+            if(edge){g.shadowColor="#192821bb";g.shadowBlur=11*this.px;}
+            g.fillStyle=p.tune.tint?"#30504b":"#111515";g.fillText(tk.text,0,0);
+          }
+        } else {
+          // Each advance is a disjoint horizontal slot. Depth and the
+          // current syllable stay within it, even during camera rotation.
+          const rowWidth=(j<split?firstWidth:total-firstWidth)*scale;
+          const u=off/rowWidth, x=off-rowWidth*.5;
+          const rowY = wrapped ? (j < split ? -41 : 41) * scale : 0;
+          const arc=cover&&!long?Math.max(0,Math.abs(2*u-1)-.23)**2*245:0;
+          const lift=edge?Math.sin(progress*Math.PI):0;
+          g.translate(center+x,start+rowY+arc-5*lift+(interaction?5*p.linePulse:0));
+          const sc=scale*(1+.045*lift);
+          g.scale(sc,sc);g.font=p.font;
+          g.globalAlpha=opacity;
+          g.strokeStyle="rgba(9,10,26,.69)";g.lineWidth=5;
+          g.shadowBlur=(5+12*p.tune.depth/100)*this.px;g.shadowColor="#111329";
+          g.strokeText(tk.text,0,0);g.shadowBlur=0;
+          g.fillStyle="#f8f6ff";g.fillText(tk.text,0,0);
+          if(progress>0) {
+            g.beginPath();g.rect(-tk.w/2-1,-48,(tk.w+2)*progress,96);g.clip();
+            g.fillStyle=rgba(p.sung,1);g.fillText(tk.text,0,0);
+          }
+        }
         g.restore();
-      });
+      }
     }
     g.restore();
   }
+  private frameDelta=0;
 
   // ---------------- 每一帧 ----------------
 
-  /** now：performance.now()；at：歌词用的播放位置（毫秒，已经加上偏移） */
-  frame(now: number, at: number) {
+  /** now 是帧时间（毫秒），t 是按动效速度推进的场景时间（秒）。 */
+  frame(now: number, t:number) {
     const g = this.g;
-    const t = now / 1000;
     const dt = Math.min(0.05, this.last ? (now - this.last) / 1000 : 0);
+    this.frameDelta=dt;
     this.last = now;
     this.syncColors(now);
     const P = this.props;
@@ -1968,23 +1891,17 @@ export class Scene3D {
     this.k = P.reduce ? target : this.k + Math.sign(target - this.k) * Math.min(Math.abs(target - this.k), dt / 0.9);
     const x = this.k;
     const k = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-    if (!this.dragging) this.yaw *= Math.exp(-dt * 0.9);
-
-    // 音乐：鼓点的余韵慢慢落下；没有真实声音时按一段平缓的节奏走
-    this.kickEnv *= Math.exp(-dt * 7);
-    this.hhEnv *= Math.exp(-dt * 10);
-    if (P.playing) this.simT += dt;
-    if (!this.live(now)) {
-      this.midEnv += (0 - this.midEnv) * Math.min(1, dt * 2);
-      if (P.playing && now >= this.nextSim) {
-        const heavy = this.simBeat++ % 2 === 0;
-        this.nextSim = now + (P.reactive ? 1000 : 1600);
-        this.lastBeat = t;
-        this.kickEnv = Math.max(this.kickEnv, heavy ? 0.6 : 0.35);
-        this.spawnDrop(heavy ? 0.75 : 0.4, t);
-      }
+    if (!this.dragging) {
+      this.velocity*=Math.exp(-dt*7);
+      this.yaw=Math.max(-1.05,Math.min(1.05,this.yaw+this.velocity*dt))*Math.exp(-dt*1.45);
     }
-
+    this.kickEnv=P.kick;
+    this.hhEnv=P.treble;
+    this.midEnv=P.mid;
+    if(P.onset || (!P.reactive&&P.playing&&!P.reduce&&t>this.nextSim)){
+      this.lastBeat=t;this.nextSim=t+1.6;
+      this.spawnDrop(P.bass,t);
+    }
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, this.canvas.width, this.canvas.height);
     g.setTransform(this.px, 0, 0, this.px, -this.x0 * this.px, -this.y0 * this.px);
@@ -2003,6 +1920,6 @@ export class Scene3D {
     else if (P.style === "ring") this.drawRing(t, k, now);
     else if (P.style === "wave") this.drawWave(t, k, now);
     else this.drawInk(t, k);
-    this.drawLyrics(t, k, at);
+    this.drawLyrics(k);
   }
 }

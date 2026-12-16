@@ -1,3 +1,16 @@
+@font-face { font-family: "Ma Shan Zheng"; font-display: swap; src: url("/fonts/MaShanZheng.woff2") format("woff2"); }
+.st-cell.visual-presets {display:grid;grid-template-columns:repeat(4,1fr);gap:7px;padding:12px;}
+.visual-presets button {display:grid;gap:5px;border:1px solid transparent;border-radius:12px;padding:5px 4px;background:#ffffff09;cursor:pointer;font-size:13px;}
+.visual-presets button[aria-pressed=true] {border-color:#ffffffab;background:#ffffff21;}
+.preset-art {display:block;height:34px;border-radius:8px;}
+.tune-details summary {padding:16px 20px;cursor:pointer;}
+.stage-lights {position:absolute;pointer-events:none;overflow:hidden;}
+.stage-lights.rotatable {pointer-events:auto;cursor:grab;touch-action:none;}
+.stage-lights.rotatable:active{cursor:grabbing;}
+.fs .stage-lights canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;animation:none;filter:saturate(var(--vivid,1));}
+.stage-lights canvas[hidden]{display:none}
+.fs.is-ink .fs .stage-lights canvas {filter:none}
+.visual-metrics {position:absolute;bottom:6px;left:50%;translate:-50% 0;z-index:5;border-radius:8px;background:#111421c9;color:white;font:14px/1.7 Consolas,monospace;padding:1px 10px;pointer-events:none;}
 /* ===== 设计令牌（与设计稿一致）===== */
 :root {
   --ink: #1a1238;
@@ -11,6 +24,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
+html[data-window=main],html[data-window=main] body {overflow:clip;}
 body { font-family: var(--font); color: #fff; background: var(--ink); overflow: hidden; user-select: none; }
 html[data-window="desktop"], html[data-window="desktop"] body { background: transparent; }
 
@@ -1460,6 +1474,28 @@ html[data-window="chat"]:has(.chat--dark), html[data-window="chat"]:has(.chat--d
   background: linear-gradient(140deg, #343347bf, #262433a8);
   box-shadow: inset 0 1px 0 #ffffff50, 0 12px 36px #1c182522;
 }
+.fs[data-layout] .fs-top {top:calc(36px - var(--margin));}
+.fs[data-layout] .fs-bar {bottom:calc(40px - var(--margin));}
+.fs[data-layout] :is(.fs-list,.fs-full){bottom:calc(58px - var(--margin));}
+.fs[data-layout] .visual-metrics{bottom:calc(6px - var(--margin));}
+.fs[data-layout=both][data-portrait=no][data-three=no] .fs-track{left:calc(96px - var(--side));}
+.fs[data-layout=both][data-portrait=no][data-three=no] .fs-lyrics {right:calc(80px - var(--side));}
+.fs[data-layout][data-portrait=yes][data-three=no] .fs-lyrics:not(.is-hidden){
+  left:130px;right:130px;top:calc(250px - var(--margin));bottom:calc(180px - var(--margin));transform:none;
+}
+.fs[data-layout=both][data-portrait=yes][data-three=no] .fs-track {
+  top:var(--album-top);left:550px;align-items:center;text-align:center;
+  transform:scale(var(--cover-scale));transform-origin:50% 0;
+}
+.fs[data-layout=both][data-portrait=yes][data-three=no] .fs-lyrics:not(.is-hidden){top:calc(442px - var(--margin)*.02);}
+.fs[data-lamp=ring][data-three=no] .fs-track:not(.is-hidden) .cover {border-radius:50%;scale:.88;box-shadow:0 12px 40px #10082655;}
+.fs[data-layout=both][data-portrait=no][data-three=no][data-lamp=ring] .fs-track {align-items:center;text-align:center;}
+.fs[data-layout=both][data-portrait=no][data-three=no][data-lamp=ring] .cover {margin-bottom:88px;}
+.fs[data-layout=both][data-portrait=yes][data-three=no][data-lamp=ring] .cover{margin-bottom:56px;}
+.fs[data-layout=both][data-portrait=yes][data-three=no][data-lamp=ring] .fs-lyrics:not(.is-hidden){top:calc(480px - var(--margin)*.02);}
+.fs[data-layout] {overflow:clip;}
+.fs[data-layout][data-portrait=yes] .scroll-line {text-align:center;transform-origin:center;}
+.fs[data-layout][data-portrait=yes] .fs-lyrics .scroll-line.is-active {transform-origin:center;}
 .fs[data-bright-scene] .fs-track { color: #171828; }
 .fs[data-bright-scene] .fs-track :is(.artist,.album,.lyric-src) { color: #151726b8; }
 .fs[data-bright-scene] .fs-track :is(.title,.artist,.album,.lyric-src) { text-shadow: 0 1px 10px #fff9; }

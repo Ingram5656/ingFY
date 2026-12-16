@@ -4,6 +4,15 @@
  * 后半部分是后端（Rust）返回的提示，前端用 tMsg() 翻译。
  */
 export const EN: Record<string, string> = {
+  "视觉风格":"Visual style", "纯净":"Minimal", "柔和":"Soft", "沉浸":"Immersive", "活力":"Energetic",
+  "影院":"Cinema", "极致":"Ultra", "节能":"Eco", "标准":"Standard", "画质":"Quality",
+  "调节只影响当前灯效。选择预设会重置当前灯效的参数。":"Each effect has its own controls. Choosing a preset resets this effect.",
+  "随音乐强弱变化":"Follow musical intensity", "根据节拍密度、音量和歌词时间调整场景":"Use rhythm, energy and lyric timing",
+  "歌词互动":"Lyric accents", "暂停时轻微呼吸":"Breathe when paused", "淡彩水墨":"Tint ink with album colors",
+  "精细调节":"Fine adjustments", "恢复预设":"Reset preset", "动效强度":"Intensity", "运动速度":"Speed",
+  "辉光强度":"Glow", "粒子密度":"Particles", "拖尾长度":"Trails", "镜头运动":"Camera motion", "景深":"Depth of field", "频谱平滑":"Smoothing",
+  "渲染与性能":"Rendering", "WebGL 2 光影":"WebGL 2 lighting", "设备不支持时自动使用基础渲染":"Falls back to basic rendering when unavailable",
+  "使用电池时节能":"Save power on battery", "显示性能数据":"Show performance", "帧率、绘制耗时、画质和估算节拍":"FPS, draw time, quality and estimated tempo",
   "智能对比度": "Adaptive contrast",
   "随背景明暗调整歌词衬底": "Adjust contrast behind lyrics for the current background",
   "弹性滚动": "Spring scrolling",

@@ -20,6 +20,7 @@ import { cacheSize, clearCaches, formatBytes } from "../lib/cache";
 import { deleteBackgroundVideo, saveBackgroundVideo, useVideoPoster } from "../lib/bgvideo";
 import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, accelCaps, accelFromEvent, heldModifiers, shortcutsOf, suspendShortcuts, useShortcutErrors, type ShortcutAction } from "../lib/shortcuts";
 
+import { preset, presets, qualities, tunings, type Tune } from "../lib/visuals";
 import { Group, Toggle, Slider } from "./SettingsControls";
 
 const SleepSection = lazy(() => import("./SleepSettings"));
@@ -624,6 +625,45 @@ function LightThumb({ id, palette }: { id: LightStyle; palette: string[] }) {
   );
 }
 
+function VisualSettings({s,update}:{s:Settings;update:(v:Partial<Settings>)=>void}) {
+  const profile = s.profiles[s.lightStyle] ?? preset("沉浸");
+  const save = (patch: Partial<Tune>) => update({profiles:{...s.profiles,[s.lightStyle]:{...profile,...patch}}});
+  return <>
+    <Group title={t("视觉风格")} foot={t("调节只影响当前灯效。选择预设会重置当前灯效的参数。")}>
+      <div className="st-cell visual-presets">
+        {presets.map((v,i)=><button key={v} aria-pressed={profile.preset===v} onClick={()=>save(preset(v))}>
+          <span className="preset-art" style={{backgroundImage:[
+            "radial-gradient(circle,#fff 3%,#bbc1e644 6%,transparent 48%)",
+            "radial-gradient(ellipse at bottom,#ffc9b4,#b179ba 38%,#373664)",
+            "repeating-radial-gradient(circle at 50% 120%,#509bbe66 2px,#34419d22 5px,#202848 10px)",
+            "repeating-linear-gradient(115deg,#fd8b83,#923484 4px,#411e69 8px)",
+            "radial-gradient(ellipse at 40% 96%,#fac093,#582c42 24%,#131725 66%)",
+            "conic-gradient(from 45deg,#5266cb,#ff80bb,#6333a3,#56efeb,#5266cb)",
+            "linear-gradient(155deg,#5cafa4,#172f3c 72%)"
+          ][i]}}/>{t(v)}</button>)}
+      </div>
+      <div className="st-cell"><span>{t("画质")}</span><div className="st-seg" role="radiogroup" aria-label={t("画质")}>
+        {qualities.map(q=><button key={q} role="radio" aria-checked={profile.quality===q} onClick={()=>save({quality:q})}>{t(q)}</button>)}
+      </div></div>
+      <Toggle label={t("随音乐强弱变化")} sub={t("根据节拍密度、音量和歌词时间调整场景")} on={profile.adaptive} onChange={adaptive=>save({adaptive})}/>
+      <Toggle label={t("歌词互动")} on={profile.words} onChange={words=>save({words})}/>
+      <Toggle label={t("暂停时轻微呼吸")} on={profile.breathe} onChange={breathe=>save({breathe})}/>
+      {s.lightStyle==="ink" && <Toggle label={t("淡彩水墨")} on={profile.tint} onChange={tint=>save({tint})}/>}
+      <details className="tune-details"><summary>{t("精细调节")}</summary>
+        {(Object.keys(tunings) as (keyof typeof tunings)[]).map(k=><div key={k} className="st-cell">
+          <Slider label={t(tunings[k])} value={profile[k]} display={String(profile[k])} onChange={v=>save({[k]:v})}/>
+        </div>)}
+        <div className="st-cell"><button className="st-link" onClick={()=>save(preset(profile.preset))}>{t("恢复预设")}</button></div>
+      </details>
+    </Group>
+    <Group title={t("渲染与性能")}>
+      <Toggle label={t("WebGL 2 光影")} sub={t("设备不支持时自动使用基础渲染")} on={s.gpuEffects} onChange={gpuEffects=>update({gpuEffects})}/>
+      <Toggle label={t("使用电池时节能")} on={s.autoBattery} onChange={autoBattery=>update({autoBattery})}/>
+      <Toggle label={t("显示性能数据")} sub={t("帧率、绘制耗时、画质和估算节拍")} on={s.showMetrics} onChange={showMetrics=>update({showMetrics})}/>
+    </Group>
+  </>;
+}
+
 export function SettingsPanel(p: Props) {
   useLang();
   const { settings: s, update } = p;
@@ -1033,6 +1073,7 @@ export function SettingsPanel(p: Props) {
           </div>
           <Toggle label={t("跟着节拍闪烁")} sub={t("关掉后灯光只缓慢呼吸")} on={s.beat} onChange={(v) => update({ beat: v })} />
         </Group>
+        <VisualSettings s={s} update={update}/>
         <Group
           title={t("粗细和灵敏度")}
           foot={
@@ -1043,9 +1084,9 @@ export function SettingsPanel(p: Props) {
             ) : undefined
           }
         >
-          <div className="st-cell">
+          {s.lightsOn && <div className="st-cell">
             <LightPreview style={s.lightStyle} palette={lightPal} thickness={thickScale(s.lightThickness)} beat={s.beat} />
-          </div>
+          </div>}
           <div className="st-cell">
             <Slider label={t("粗细")} value={s.lightThickness} display={`${Math.round(thickScale(s.lightThickness) * 100)}%`} onChange={(v) => update({ lightThickness: v })} />
           </div>
