@@ -1639,7 +1639,9 @@ export class Scene3D {
       }
       g.stroke();
       // 孤舟：随低音轻轻起伏
-      const bc = cam.p(2.6, 0.04 * kick, 2.2);
+      const bc = cam.p(this.props.lines ? 1.35 : 2.6, 0.04 * kick, 2.2);
+      // Leave space for the current brush column even when dragging the camera.
+      if (this.props.lines) bc[0] = Math.min(bc[0], 880 - 48 * bc[3] / 100);
       const bs = bc[3] / 100;
       const roll = (0.04 * Math.sin(t * 1.4) + 0.05 * kick) * sway;
       const boat = (flip: number, al: number) => {
@@ -1787,6 +1789,7 @@ export class Scene3D {
     const ink=p.style==="ink", interaction=p.tune.words&&!p.reduce;
     const opacity=clamp((k-.1)/.5);
     g.save();g.textBaseline="middle";g.textAlign="center";
+    let currentSize=Infinity;
     for(let col=0;col<(ink?4:1);col++){
       const i=n-col;
       if(i<0)break;
@@ -1816,7 +1819,8 @@ export class Scene3D {
       const bottom = cover ? Math.max(top + 86, Math.min(324, cover[1] - cover[2] - 12)) : 412;
       const scale = Math.min(1.38 * p.lyricScale, (long ? 1170 : 1060) / Math.max(firstWidth, total - firstWidth),
         (bottom - top) / (wrapped ? 164 : 86));
-      const colScale=Math.min(1.16*p.lyricScale,610/height);
+      const colScale = Math.min(1.16 * p.lyricScale, 610 / height, currentSize * .92);
+      if (col === 0) currentSize = colScale;
       const start = (top + bottom) / 2;
       let acc=0;
       for(let j=0;j<toks.length;j++){
@@ -1832,11 +1836,11 @@ export class Scene3D {
           if(tk.latin)g.rotate(Math.PI/2);
           g.scale(colScale,colScale);
           g.font=BRUSH;
-          g.globalAlpha=opacity*[.3,.54,.30,.14][col];
-          g.strokeStyle="#f6efe5";g.lineWidth=3;
+          g.globalAlpha = opacity * (col ? .34 : .82);
+          g.strokeStyle="#f6efe5";g.lineWidth=col?3:6;
           g.fillStyle="#252924";
           g.strokeText(tk.text,0,0);
-          g.globalAlpha*=col?1:.62;
+          g.globalAlpha=opacity*[.43,.34,.22,.12][col];
           g.fillText(tk.text,0,0);
           if(col===0){
             g.globalAlpha=opacity;
