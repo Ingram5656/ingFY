@@ -1,30 +1,74 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useReducedMotion } from "../lib/motion";
 
-/**
- * 给"出现 / 消失"的面板补上退场动画：show 变成 false 后先保留 ms 毫秒、加上 is-closing，
- * 由 CSS 播放收起动画，再真正卸载。收起期间显示的是最后一次的内容。
- * 外层 div 是 display: contents，不影响里面元素的定位。
- */
+// Reverse the element's own entrance at its current position. Only animate the
+// panel and the backdrop, leaving independent child animations alone.
 export function Presence({ show, ms = 240, children }: { show: boolean; ms?: number; children: ReactNode }) {
-  const last = useRef<ReactNode>(children);
-  if (show) last.current = children;
+  const last = useRef(children);
+  const node = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(show);
-  const [closing, setClosing] = useState(false);
-
-  useEffect(() => {
+  const reduce = useReducedMotion();
+  const closing = useRef<Animation[]>([]);
+  if (show) last.current = children;
+  useLayoutEffect(() => {
+    const wrapper = node.current;
+    if (wrapper) wrapper.inert = !show;
     if (show) {
       setMounted(true);
-      setClosing(false);
+      for (const animation of closing.current) {
+        animation.updatePlaybackRate(1);
+        animation.play();
+      }
+      closing.current = [];
       return;
     }
-    setClosing(true);
-    const t = setTimeout(() => {
+    if (!wrapper) return;
+    if (reduce) {
       setMounted(false);
-      setClosing(false);
-    }, ms);
-    return () => clearTimeout(t);
-  }, [show, ms]);
-
-  if (!mounted && !show) return null;
-  return <div className={`presence${closing && !show ? " is-closing" : ""}`}>{show ? children : last.current}</div>;
+      return;
+    }
+    let active = true;
+    const anims: Animation[] = [];
+    for (const el of wrapper.querySelectorAll<HTMLElement>(
+      ":scope > *, :scope > .st-backdrop > .st-panel, :scope > .sheet-backdrop > .sheet",
+    )) {
+      const enter = el.getAnimations().find((a) => a instanceof CSSAnimation && a.effect?.getTiming().iterations === 1);
+      if (enter && enter.effect) {
+        const duration = Number(enter.effect.getComputedTiming().endTime);
+        enter.effect.updateTiming({ fill: "both" });
+        enter.updatePlaybackRate(-Math.max(1, duration / ms));
+        enter.play();
+        anims.push(enter);
+      } else {
+        // A finished CSS animation without fill no longer has a timeline.
+        const fade = el.animate([{ opacity: 0 }, { opacity: parseFloat(getComputedStyle(el).opacity) }], {
+          duration: ms,
+          fill: "both",
+          easing: "ease-out",
+        });
+        fade.currentTime = ms;
+        fade.reverse();
+        anims.push(fade);
+      }
+    }
+    closing.current = anims;
+    const done = () => {
+      if (active) {
+        closing.current = [];
+        setMounted(false);
+      }
+    };
+    const timer = setTimeout(done, ms + 80);
+    void Promise.allSettled(anims.map((a) => a.finished)).then(done);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [show, ms, reduce]);
+  if (!show && !mounted) return null;
+  return (
+    <div ref={node} className="presence" aria-hidden={!show || undefined} data-closing={!show ? "yes" : undefined}>
+      {show ? children : last.current}
+    </div>
+  );
 }

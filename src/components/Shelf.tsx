@@ -1,3 +1,4 @@
+import { follow } from "../lib/transition";
 import {
   memo,
   useCallback,
@@ -290,14 +291,16 @@ function Shelf({
   // 位置向目标平滑靠拢，到了就停，不一直重绘
   const animate = useCallback(() => {
     cancelAnimationFrame(raf.current);
-    const step = () => {
+    let last=performance.now();
+    const step = (now:number) => {
       const diff = target.current - posRef.current;
       if (Math.abs(diff) < 0.002) {
         posRef.current = target.current;
         setPos(target.current);
         return;
       }
-      posRef.current += diff * 0.16;
+      posRef.current += diff * (matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : follow(Math.max(0,now-last)));
+      last=now;
       setPos(posRef.current);
       raf.current = requestAnimationFrame(step);
     };

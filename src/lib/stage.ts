@@ -13,7 +13,7 @@ function arc(g: G, x: number, y: number, r: number, ry = r) {
   g.ellipse(x, y, Math.max(0.1, r), Math.max(0.1, ry), 0, 0, TAU);
   g.stroke();
 }
-function orbit(w: number, h: number, p: SceneProps) {
+export function orbit(w: number, h: number, p: SceneProps) {
   const paired = p.layout === "both";
   const x = paired && !p.portrait ? w * 0.5 - 454 - Math.min(285, (w - 1440) * 0.3) : w * 0.5;
   const y = paired ? (p.portrait ? h * 0.245 : h * 0.5 - 110) : h * 0.5;
@@ -110,6 +110,7 @@ export class Stage {
     if (f === 1) this.change = -1;
     g.lineJoin = "round";
   }
+  private renderedAt = -Infinity;
   render(g: G, p: SceneProps, bands: number[], now: number, dt: number, w: number, h: number, opacity = 1) {
     const s = p.style,
       tune = p.tune;
@@ -118,9 +119,17 @@ export class Stage {
     const t = (this.time += motion);
     const n = s === "ring" ? 64 : s === "wave" ? 40 : Math.min(96, Math.round(48 / p.thickness));
     const a = s === "hist" ? resample(bands, n) : mirrored(bands, n, s === "ring");
+    const resumed=now-this.renderedAt>350;
+    this.renderedAt=now;
+    if(resumed) {
+      this.after.width=0;
+      this.peaks.fill(0);
+      this.rings.forEach(r=>r.age=5);
+      this.particles.forEach(p=>p.life=0);
+    }
     const switched = this.style !== s || n !== this.prevN;
     if (switched) {
-      this.wash = this.style && !p.reduce ? now : -1000;
+      this.wash = this.style && !p.reduce && !resumed ? now : -1000;
       for (let i = 0; i < n; i++) Object.assign(this.prev[i], this.bars[Math.round((i * (this.prevN - 1)) / (n - 1))] ?? ray());
       this.style = s;
       this.peaks.fill(0);
@@ -173,7 +182,7 @@ export class Stage {
         this.after.width = Math.floor(w * 0.24);
         this.after.height = Math.floor(h * 0.24);
       }
-      g.globalAlpha = (0.46 * tune.trail) / 100;
+      g.globalAlpha = (opacity * 0.46 * tune.trail) / 100;
       g.drawImage(this.after, 0, 0, w, h);
     }
     g.globalCompositeOperation = "lighter";

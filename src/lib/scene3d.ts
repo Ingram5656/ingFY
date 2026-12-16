@@ -1,6 +1,8 @@
 import type { LightStyle } from "../components/Lights";
 import type { LyricLine } from "./types";
 import { mirrored, resample } from "./audio";
+import { advance, depthMix, ramp } from "./transition";
+import { orbit } from "./stage";
 import type { Tune } from "./visuals";
 
 /**
@@ -174,7 +176,9 @@ export class Scene3D {
   private coverPrev: HTMLImageElement | null = null;
   private coverAt = -1e9;
   /** 这一帧封面在屏幕上的中心和半径（舞台坐标）；歌词绕着它排。没画封面时是 null */
-  private coverC: number[] | null = null;
+  sleeveAlpha=1;
+  anchor: [number,number,number] | null = null;
+  coverC: number[] | null = null;
   private linesRef: LyricLine[] | null = null;
   private lastFont = "";
   private toks = new Map<number, Tok[]>();
@@ -426,7 +430,7 @@ export class Scene3D {
       this.coverPrev = this.coverImg;
       this.coverImg = nx;
       this.coverNext = null;
-      this.coverAt = t;
+      this.coverAt = this.coverPrev ? t : t - .6;
     }
     const fade = this.props.reduce ? 1 : clamp((t - this.coverAt) / 0.6);
     if (fade >= 1) this.coverPrev = null;
@@ -473,10 +477,10 @@ export class Scene3D {
       g.restore();
       return;
     }
-    if (opt.glow) {
+    if (opt.glow && this.k>.8) {
       g.shadowColor = this.palAt(0.3, 0.75);
-      g.shadowBlur = opt.glow * this.px;
-      g.fillStyle = this.palAt(0.3, 1);
+      g.shadowBlur = opt.glow * this.px*ramp(this.k,.8,1);
+      g.fillStyle = this.palAt(0.3, ramp(this.k,.8,1));
       edge();
       g.fill();
       g.shadowBlur = 0;
@@ -484,7 +488,7 @@ export class Scene3D {
     g.save();
     g.transform(B[0] - A[0], B[1] - A[1], C[0] - A[0], C[1] - A[1], A[0], A[1]);
     g.beginPath();
-    g.roundRect(0, 0, 1, 1, 0.06);
+    g.roundRect(0, 0, 1, 1, .06 + (this.props.style==="ring"?.44:.03)*(1-ramp(this.k,.29,.86)));
     g.clip();
     g.drawImage(img, 0, 0, 1, 1);
     // 玻璃一样的高光，背面暗下去
@@ -495,6 +499,7 @@ export class Scene3D {
     g.fillStyle = sh;
     g.fillRect(0, 0, 1, 1);
     g.restore();
+    g.globalAlpha*=ramp(this.k,.68,.97);
     g.strokeStyle = back ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.45)";
     g.lineWidth = 1.2;
     edge();
@@ -505,6 +510,22 @@ export class Scene3D {
   /** 画封面（新旧交替时两张一起），记下它在屏幕上的位置给歌词用 */
   private drawCover(k: number, pt: (a: number, b: number, grow: number) => P4, opt: { glow?: number; mirror?: boolean } = {}) {
     const { img, prev, fade } = this.cover();
+    const anchor = this.anchor;
+    if (anchor && !opt.mirror) {
+      const project = pt;
+      const amount = depthMix(this.k).camera;
+      // Keep the artwork upright as the ring tilts towards the viewer.
+      const turn = this.props.style === "ring" ? ramp(amount, .18, .94) : amount;
+      const center = project(0,0,1);
+      pt = (a,b,size) => {
+        const p = project(a,b,size);
+        const move = this.props.style === "ring" ? 1 : amount;
+        p[0] = anchor[0] + move*(center[0]-anchor[0]) + (1-turn)*anchor[2]*a + turn*(p[0]-center[0]);
+        p[1] = anchor[1] + move*(center[1]-anchor[1]) - (1-turn)*anchor[2]*b + turn*(p[1]-center[1]);
+        return p;
+      };
+      k = depthMix(this.k).album*this.sleeveAlpha;
+    }
     const pop = 1 + 0.035 * this.kickEnv;
     if (prev) this.card(prev, (a, b) => pt(a, b, pop * (1 + 0.08 * fade)), k * (1 - fade), opt);
     if (img) this.card(img, (a, b) => pt(a, b, pop * (0.9 + 0.1 * fade)), k * fade, opt);
@@ -523,10 +544,12 @@ export class Scene3D {
     const g = this.g;
     const N = Math.max(16, Math.min(96, Math.round(48 / this.props.thickness)));
     const ROWS = [3,6,9][this.props.tier];
-    const BW = (W - 80 - (N - 1) * 6) / N;
+    const width = this.fw + (W-this.fw)*k;
+    const BW = (width - 80 - (N - 1) * 6) / N;
     const STEP = BW + 6;
-    const Y0 = -H / 2;
-    const AREA = H * 0.62;
+    const Y0 = -(this.fh+(H-this.fh)*k)/2;
+    const flatHeight = this.fh * (!this.props.lines && !this.props.album ? .78 : .54);
+    const AREA = flatHeight + (H*.62-flatHeight)*k;
     const GAPZ = 80;
     const f = 1200;
     const L = (a: number, b: number) => a + (b - a) * k;
@@ -641,7 +664,7 @@ export class Scene3D {
     const rows: number[][] = [];
     for (let r = 0; r < (k > 0.01 ? ROWS : 1); r++) rows.push(this.levels("hist", N, r * 0.1, now));
     const leftFar = cam.p(-600, Y0, 0)[2] > cam.p(600, Y0, 0)[2];
-    const X = (i: number) => -W / 2 + 40 + BW / 2 + i * STEP;
+    const X = (i: number) => (1-k)*this.fw*(i/(N-1)-.5)*.956 + k*(-W/2+40+BW/2+i*STEP);
     if(this.props.tune.words && this.props.lines) {
       const i=Math.floor(this.props.progress*(N-1));
       rows[0][i]=Math.min(1,rows[0][i]+this.props.wordPulse*.36);
@@ -812,7 +835,7 @@ export class Scene3D {
       g.restore();
     }
     // 封面：悬在灯阵后上方的半空中，轻轻浮动、左右微微摆，跟着镜头一起转
-    if (k > 0.02) {
+    if (this.k > .18) {
       const S = 150;
       const rot = this.props.reduce ? 0 : 0.28 * Math.sin(t * 0.33);
       const bob = this.props.reduce ? 0 : 10 * Math.sin(t * 0.8);
@@ -884,15 +907,19 @@ export class Scene3D {
     const sph = Math.sin(phi);
     const cth = Math.cos(th);
     const sth = Math.sin(th);
-    const CY = L(27, -50);
+    const CY = L(0, -50);
     const D = L(f, f * 0.92);
     // u 往右、v 在 2D 里往上（放平后是往远处）、w 在 2D 里朝着你（放平后是往上）
+    const flat = orbit(this.fw,this.fh,this.props);
+    const cx = L(flat.x+this.x0,W/2);
+    const cy = L(flat.y+this.y0,H/2);
+    const ratio = L(flat.radius/RA,1);
     const P = (u: number, v: number, w: number): P4 => {
       const u1 = u * cph - v * sph;
       const v1 = u * sph + v * cph;
       const z = v1 * sth - w * cth + D;
       const s = f / z;
-      return [W / 2 + u1 * s, H / 2 - (CY + v1 * cth + w * sth) * s, z, s];
+      return [cx + u1*s*ratio, cy - (CY+v1*cth+w*sth)*s*ratio,z,s*ratio];
     };
     const circle = (r: number, dx = 0, w = 0) => {
       for (let i = 0; i <= 96; i++) {
@@ -1130,10 +1157,10 @@ export class Scene3D {
     const g = this.g;
     const N = 40;
     const ROWS = [4,8,12][this.props.tier];
-    const X0 = -W / 2 + 66;
-    const DX = (W - 132) / (N - 1);
-    const CY = H / 2 - H * 0.47;
-    const AREA = H * 0.46;
+    const X0 = (-this.fw*.465)*(1-k) + (-W/2+66)*k;
+    const DX = -2*X0/(N-1);
+    const CY = H*.03*k;
+    const AREA = this.fh*(!this.props.lines&&!this.props.album?.65:.43)*(1-k)+H*.46*k;
     const GAPZ = 86;
     const f = 1200;
     const TH = 12 * this.props.thickness;
@@ -1304,7 +1331,7 @@ export class Scene3D {
       }
     }
     // 封面：悬在水面上方，水里有一个淡淡的倒影
-    if (k > 0.02) {
+    if (this.k > .18) {
       const S = 120;
       const rot = this.props.reduce ? 0 : 0.3 * Math.sin(t * 0.3);
       const bob = this.props.reduce ? 0 : 10 * Math.sin(t * 0.8);
@@ -1780,14 +1807,14 @@ export class Scene3D {
     return out;
   }
   invalidateText(){this.toks.clear();}
-  private drawLyrics(k:number) {
+  private drawLyrics() {
     const p=this.props, lines=p.lines,n=p.line,g=this.g;
-    if(!lines||n<0||!lines[n]||k<.1)return;
+    if(!lines||n<0||!lines[n]||this.k<=.55)return;
     if(this.lastFont!==p.font||this.linesRef!==lines){
       this.linesRef=lines;this.lastFont=p.font;this.toks.clear();
     }
     const ink=p.style==="ink", interaction=p.tune.words&&!p.reduce;
-    const opacity=clamp((k-.1)/.5);
+    const opacity=depthMix(this.k).verse;
     g.save();g.textBaseline="middle";g.textAlign="center";
     let currentSize=Infinity;
     for(let col=0;col<(ink?4:1);col++){
@@ -1879,6 +1906,7 @@ export class Scene3D {
     g.restore();
   }
   private frameDelta=0;
+  transitionMs=0;
 
   // ---------------- 每一帧 ----------------
 
@@ -1892,9 +1920,8 @@ export class Scene3D {
     const P = this.props;
     // 3D 开关：0.9 秒转过去
     const target = P.on3d ? 1 : 0;
-    this.k = P.reduce ? target : this.k + Math.sign(target - this.k) * Math.min(Math.abs(target - this.k), dt / 0.9);
-    const x = this.k;
-    const k = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    this.k = advance(this.k,target, this.transitionMs, P.reduce?0:900);
+    const k = depthMix(this.k).camera;
     if (!this.dragging) {
       this.velocity*=Math.exp(-dt*7);
       this.yaw=Math.max(-1.05,Math.min(1.05,this.yaw+this.velocity*dt))*Math.exp(-dt*1.45);
@@ -1924,6 +1951,6 @@ export class Scene3D {
     else if (P.style === "ring") this.drawRing(t, k, now);
     else if (P.style === "wave") this.drawWave(t, k, now);
     else this.drawInk(t, k);
-    this.drawLyrics(k);
+    this.drawLyrics();
   }
 }

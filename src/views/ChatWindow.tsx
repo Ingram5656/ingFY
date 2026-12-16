@@ -45,9 +45,12 @@ export default function ChatWindow() {
     fresh.current.clear();
     first.current = true;
   }, [track, settings.chatSplit]);
+  const seen=useRef({track,shown});
+  const skip=seen.current.track!==track || Math.abs(shown-seen.current.shown)>1;
+  seen.current={track,shown};
   const visible = messages.slice(Math.max(0, shown - KEEP), shown);
   for (const m of visible) {
-    if (!fresh.current.has(m.key)) fresh.current.set(m.key, !first.current && synced && position - m.time < 1200);
+    if (!fresh.current.has(m.key)) fresh.current.set(m.key, !skip && !first.current && synced && position - m.time < 1200);
   }
   if (visible.length) first.current = false;
 

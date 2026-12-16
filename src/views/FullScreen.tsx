@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { useBackdropBeat, useContrast } from "../lib/backdrop";
 import { fontStack } from "../lib/fonts";
-import { useCrossfade, useDragReorder, useIdle, useSegThumb } from "../lib/motion";
+import { usePageLayers, useReducedMotion, useRetained, useDragReorder, useIdle, useSegThumb } from "../lib/motion";
 const LibraryView = lazy(() => import("../components/Shelf").then((m) => ({ default: m.LibraryView })));
 const NowListPanel = lazy(() => import("../components/NowList").then((m) => ({ default: m.NowListPanel })));
 import { invoke } from "@tauri-apps/api/core";
@@ -121,27 +121,72 @@ function useSleepImage() {
 /**
  * 视频背景：静音循环铺满。窗口藏起来、最小化，或者被墨晕的宣纸盖住时暂停，不在后台白白解码
  */
-/** Keep the previous cover through the brief SMTC metadata → artwork gap.
- * Only two layers can exist, even during rapid track skips. */
-function useCoverLayers(active: boolean, url?: string) {
-  const [layers, setLayers] = useState<{ id: number; src: string }[]>([]);
-  useEffect(() => {
-    if (!active) { setLayers(prev => prev.length ? [] : prev); return; }
-    if (!url) {
-      const expire = setTimeout(() => setLayers([]), 1400);
-      return () => clearTimeout(expire);
+function useReadyArt(src?:string) {
+  const [art,setArt]=useState(src);
+  useEffect(()=>{
+    if(!src){
+      const id=setTimeout(()=>setArt(undefined),1400);
+      return ()=>clearTimeout(id);
     }
-    setLayers(prev => {
-      const last = prev[prev.length - 1];
-      return last?.src === url ? prev : [...prev.slice(-1), { id: (last?.id ?? 0) + 1, src: url }];
-    });
-    const finish = setTimeout(() => setLayers(prev => prev.length > 1 ? prev.slice(-1) : prev), 1000);
-    return () => clearTimeout(finish);
-  }, [active, url]);
-  return layers;
+    let live=true;
+    const image=new Image();
+    image.src=src;
+    void image.decode().then(()=>{if(live)setArt(src)},()=>{if(live)setArt(undefined)});
+    return ()=>{live=false};
+  },[src]);
+  return art;
 }
 
-function BackgroundVideo({ src, paused }: { src: string; paused: boolean }) {
+type BackdropKind = "fluid"|"image"|"video"|"cover"|"gradient";
+type BackdropFrame={id:number;kind:BackdropKind;src?:string};
+
+// Keep the outgoing media until the replacement element can actually paint.
+// A pending decode is discarded when a newer request wins.
+function Backdrops({kind,src,paused}:{kind:BackdropKind;src?:string;paused:boolean}){
+  const [current,setCurrent]=useState<BackdropFrame>({id:0,kind:"fluid"});
+  const [pending,setPending]=useState<BackdropFrame|null>(null);
+  const [ready,setReady]=useState(false);
+  const serial=useRef(0);
+  const reduce=useReducedMotion();
+  useEffect(()=>{
+    const id=++serial.current;
+    setReady(false);
+    if(kind==="video" && !src){setPending(null);return;}
+    if(current.kind===kind && current.src===src){
+      setPending(null);
+      return;
+    }
+    const item={kind,src,id};
+    setPending(item);
+    if(src && kind!=="video"){
+      const image=new Image();
+      image.src=src;
+      void image.decode().then(()=>{if(serial.current===id)setReady(true)},()=>{if(serial.current===id)setPending(null)});
+    }else if(kind!=="video"){
+      const frame=requestAnimationFrame(()=>setReady(true));
+      return ()=>cancelAnimationFrame(frame);
+    }
+    return ()=>{serial.current++};
+  },[kind,src]);
+  useEffect(()=>{
+    if(!ready||!pending)return;
+    const id=setTimeout(()=>{
+      if(serial.current!==pending.id)return;
+      setCurrent(pending);setPending(null);setReady(false);
+    },reduce?0:1020);
+    return ()=>clearTimeout(id);
+  },[ready,pending,reduce]);
+  return <>{(pending?[current,pending]:[current]).map(item=>
+    <div key={item.id} className="backdrop-scene" style={{opacity:(item===pending?ready:!ready)?1:0}}>
+      {item.kind==="fluid" ? <>
+        <div className="fs-blob fs-blob--a" /><div className="fs-blob fs-blob--b" /><div className="fs-blob fs-blob--c" />
+      </>:item.kind==="video"&&item.src?
+        <BackgroundVideo src={item.src} paused={paused} onReady={()=>{if(item.id===serial.current)setReady(true)}} onError={()=>{if(item.id===serial.current)setPending(null)}}/>
+      :<div className={"fs-bg fs-bg--"+item.kind} style={item.src?{backgroundImage:"url("+item.src+")"}:undefined}/>}
+    </div>)}</>;
+}
+
+function BackgroundVideo({ src, paused,onReady,onError }: { src: string; paused: boolean;onReady:()=>void;onError:()=>void }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
@@ -154,7 +199,7 @@ function BackgroundVideo({ src, paused }: { src: string; paused: boolean }) {
     document.addEventListener("visibilitychange", sync);
     return () => document.removeEventListener("visibilitychange", sync);
   }, [paused, src]);
-  return <video ref={ref} className="fs-bg fs-bg--video" src={src} muted loop playsInline autoPlay disablePictureInPicture aria-hidden="true" />;
+  return <video ref={ref} onLoadedData={onReady} onError={onError} preload="auto" className="fs-bg fs-bg--video" src={src} muted loop playsInline autoPlay disablePictureInPicture aria-hidden="true" />;
 }
 
 // ---- 跟着播放进度走的三块：各自订阅进度，每帧只重绘它们自己 ----
@@ -229,6 +274,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const palette = useAlbumPalette(artwork);
   const {scale,portrait,margin,gutter} = useStageScale();
   const [settings, update] = useSettings();
+  const shell = useRef<HTMLDivElement>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   // 实际用的偏移 = 这首歌自己的微调 + 设置里的整体延迟
@@ -252,16 +298,24 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const sleepVideo = useBackgroundVideo(sleepOn && settings.sleepScene === "video", "sleep");
   const [sleepAsk, setSleepAsk] = useState(false);
   // 窗淡入完了，下面原来的背景和歌词才真的拿掉（省得白白在后面跑）
-  const [sleepSettled, setSleepSettled] = useState(sleepOn);
-  useEffect(() => {
-    if (!sleepOn) {
+  const [sleepSettled,setSleepSettled]=useState(false);
+  const [painted, setPainted]=useState(false);
+  const [uncover,setUncover]=useState(true);
+  const hideBase=sleepOn && sleepSettled;
+  useEffect(()=>{
+    if(!sleepOn){
+      setPainted(false);
       setSleepSettled(false);
       return;
     }
-    const timer = setTimeout(() => setSleepSettled(true), 700);
-    return () => clearTimeout(timer);
-  }, [sleepOn]);
-  const hideBase = sleepOn && sleepSettled;
+    if(!painted){
+      if(shell.current?.querySelector(".sleep[data-painted=yes]"))setPainted(true);
+      return;
+    }
+    setUncover(false);
+    const timer=setTimeout(()=>setSleepSettled(true),matchMedia("(prefers-reduced-motion: reduce)").matches?0:700);
+    return ()=>clearTimeout(timer);
+  },[sleepOn,painted]);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const sleep = useSleepTimer(now);
   const fullscreen = useFullscreen();
@@ -368,8 +422,11 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const showLyrics = !settings.lightsOn || settings.showLyrics;
   const showAlbum = !settings.lightsOn || settings.showAlbum;
   const layout = showLyrics && showAlbum ? "both" : showAlbum ? "album" : showLyrics ? "lyrics" : "none";
-  // 歌词 ⇄ 唱片：新旧两层同时淡入淡出，320ms 内完成
-  const modeLayers = useCrossfade(viewMode, 320);
+  const reduce = useReducedMotion();
+  const modeLayers = usePageLayers(shell,viewMode,reduce);
+  const keepLight=useRetained(settings.lightsOn,reduce?0:280);
+  const [deep,setDeep]=useState(false);
+  const retainedArt=useReadyArt(artwork?.dataUrl);
   const modeSegRef = useRef<HTMLDivElement>(null);
   const lightSegRef = useRef<HTMLDivElement>(null);
   // 3 秒没动鼠标就收起上下栏，只留中间；开着面板或菜单时不收
@@ -389,12 +446,12 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   const reorder = useDragReorder(lightSegRef, lightOrder, (next) => update({ lightOrder: next }));
   const bg = settings.background;
   // 墨晕自带一整套配色：宣纸底、深色字，不用背景和颜色设置。只在歌词界面生效
-  const ink = !sleepOn && !vinyl && !library && settings.lightsOn && settings.lightStyle === "ink";
+  const inkStyle=settings.lightsOn && settings.lightStyle === "ink";
+  const ink = !sleepOn && !vinyl && !library && inkStyle;
   // 底色：默认深紫、跟随专辑（封面颜色压暗）、自己挑的颜色，或者透明（不加底色）。每种背景各有一份。
   // 图片、视频、封面还没有时临时显示的是专辑流体，这时用专辑流体的底色（流体必须有底色）
-  const covers = useCoverLayers(bg === "cover", bg === "cover" ? artwork?.dataUrl : undefined);
-  const showCover = bg === "cover" && covers[covers.length - 1];
-  const fluidShown = bg === "fluid" || (bg === "image" && !bgImage) || (bg === "video" && !bgVideo) || (bg === "cover" && !showCover);
+  const showCover=bg==="cover" && retainedArt;
+  const fluidShown = bg === "fluid" || (bg === "image" && !bgImage) || (bg === "video" && bgVideo===null) || (bg === "cover" && !showCover);
   const basePref = baseOf(settings, fluidShown ? "fluid" : bg);
   const clear = basePref.mode === "transparent" && !ink;
   const base = clear
@@ -405,20 +462,31 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
         ? basePref.color
         : DEFAULT_BASE;
   // 3D 模式：只在歌词界面、拾音灯开着时生效
-  const d3 = settings.light3d && settings.lightsOn && !vinyl && !library;
+  const d3 = settings.light3d && settings.lightsOn;
   // 有时间轴的歌词在 3D 里画进场景，界面上原来那一列收起来；没有时间轴的照旧显示
-  const lyrics3d = d3 && showLyrics && lyrics.status === "ready" && lyrics.synced;
+  const lyrics3d = deep && showLyrics && lyrics.status === "ready" && lyrics.synced;
   // 唱过的字的颜色（和 --lyric-sung 一个算法）
   const c0 = /^#[0-9a-f]{6}$/i.test(palette[0] ?? "") ? palette[0] : "#FF9BB3";
   const sungHex = settings.lyricColorMode === "custom" && /^#[0-9a-f]{6}$/i.test(settings.lyricColor) ? settings.lyricColor : c0;
   const sungMix = settings.lyricColorMode === "custom" ? 0 : 0.45;
   const sung = [1, 3, 5].map((i) => Math.round(255 * sungMix + parseInt(sungHex.slice(i, i + 2), 16) * (1 - sungMix))) as [number, number, number];
   const showImage = bg === "image" && bgImage;
-  const shell = useRef<HTMLDivElement>(null);
   const background = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(sleepOn||uncover)return;
+    let id=0;
+    const start=performance.now();
+    const check=()=>{
+      const waiting=shell.current?.querySelector('.mode-layer[data-await=yes]:not([data-ready=yes])');
+      if((!waiting && !(bg==="video" && bgVideo===undefined))||performance.now()-start>1600)setUncover(true);
+      else id=requestAnimationFrame(check);
+    };
+    id=requestAnimationFrame(check);
+    return ()=>cancelAnimationFrame(id);
+  },[sleepOn,uncover,bg,bgVideo]);
   useContrast(shell, {
     enabled: settings.smartContrast && showLyrics && !ink && !lyrics3d && !sleepOn && !library && !vinyl,
-    source: showImage ? showImage : showCover ? showCover.src : undefined,
+    source: showImage ? showImage : showCover || undefined,
     video: bg === "video" ? bgVideo : null, base, colors: palette, dim: settings.bgDim,
     custom: settings.lyricColorMode === "custom" ? settings.lyricColor : undefined,
     lights: settings.lightsOn, solo: layout === "lyrics", gradient: bg === "gradient",
@@ -426,35 +494,24 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   useBackdropBeat(background, settings.backgroundBeat && !!now?.playing && !sleepOn && !ink);
 
   return (
-    <div ref={shell} data-layout={!sleepOn && viewMode==="lyrics"?layout:undefined} data-portrait={portrait?"yes":"no"} data-three={d3?"yes":"no"} data-lamp={settings.lightsOn?settings.lightStyle:"off"}
+    <div ref={shell} data-layout={layout} data-view={viewMode} data-portrait={portrait?"yes":"no"} data-three={d3?"yes":"no"} data-lamp={settings.lightsOn?settings.lightStyle:"off"}
       onDoubleClick={(e) => {
         // 只认背景、空白处的双击，按钮、歌词、唱片上的不算
         const el = e.target as HTMLElement;
         if (el.matches(".fs, .fs-stage, .mode-layer, .fs-dim, .fs-paper, .light-layer, .light-dim, .light-2d, canvas") || el.closest(".sleep")) fullscreen.toggle();
       }}
-      className={`fs${idle ? " is-idle" : ""}${settings.lightsOn && !ink && !vinyl && !library && !sleepOn ? " has-lights" : ""}${sleepFading ? " is-sleeping" : ""}${sleepOn ? " is-sleepmode" : ""}${ink ? " is-ink" : ""}${clear ? " is-clear" : ""}`} style={{ "--base": base, "--margin":margin+"px", "--side":Math.min(285,gutter*.6)+"px", "--cover-scale":Math.min(1.13,innerHeight/scale*.206/340), "--album-top":innerHeight/scale*.245-margin-Math.min(192,innerHeight/scale*.103)+"px" } as CSSProperties}>
+      className={`fs${idle ? " is-idle" : ""}${settings.lightsOn && !ink && !vinyl && !library && !sleepOn ? " has-lights" : ""}${sleepFading ? " is-sleeping" : ""}${sleepOn ? " is-sleepmode" : ""}${sleepOn&&painted?" is-painted":""}${ink ? " is-ink" : ""}${clear ? " is-clear" : ""}`} style={{ "--base": base, "--margin":margin+"px","--deck-size":Math.min(1.25,(innerHeight/scale-550)/820), "--side":Math.min(285,gutter*.6)+"px", "--cover-scale":Math.min(1.13,innerHeight/scale*.206/340), "--album-top":innerHeight/scale*.245-margin-Math.min(192,innerHeight/scale*.103)+"px" } as CSSProperties}>
       {/* 背景层：铺满整个窗口 */}
       <div className="backdrop-motion" ref={background}>
-      {!hideBase && fluidShown && (
-        <>
-          <div className="fs-blob fs-blob--a" />
-          <div className="fs-blob fs-blob--b" />
-          <div className="fs-blob fs-blob--c" />
-        </>
-      )}
-      {!hideBase && bg === "gradient" && <div className="fs-bg fs-bg--gradient" />}
-      {!hideBase && showImage && <div className="fs-bg fs-bg--image" style={{ backgroundImage: `url(${bgImage})` }} />}
-      {!hideBase && bg === "video" && bgVideo && <BackgroundVideo src={bgVideo} paused={ink || sleepOn} />}
-      {!hideBase && showCover && covers.map(layer => (
-        <div className="fs-bg fs-bg--cover" key={layer.id} style={{ backgroundImage: `url(${layer.src})` }} />
-      ))}
+      {!hideBase && <Backdrops kind={fluidShown?"fluid":bg}
+        src={showImage||showCover||(bg==="video"?bgVideo:undefined)||undefined} paused={ink||sleepOn}/>}
       </div>
       <div className="fs-dim" />
       <div className="fs-paper" aria-hidden="true" />
 
       {/* 助眠模式：一扇铺满窗口的窗，盖在背景上面、控件下面 */}
-      <Presence show={sleepOn} ms={450}>
-        <Suspense fallback={null}><SleepWindow
+      <Presence show={sleepOn||!uncover} ms={450}>
+        <Suspense fallback={null}><SleepWindow onReady={setPainted}
           rain={settings.sleepRain}
           scene={settings.sleepScene}
           frame={settings.sleepFrame}
@@ -469,6 +526,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
       </Presence>
 
       <div className="fs-stage" style={{ transform: `scale(${scale})` }}>
+        {settings.vinylLabel==="album" && retainedArt && <img alt="" className="travel-cover" src={retainedArt}/>}
         <header className="fs-top">
           {sleepOn && (
             <>
@@ -526,8 +584,8 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
             ))}
           </div>
           )}
-          {!sleepOn && viewMode === "lyrics" && (
-          <div className="seg seg--lights glass" role="group" aria-label={t("拾音灯")}>
+          {!sleepOn && (
+          <div aria-hidden={viewMode!=="lyrics"} className="seg seg--lights glass" role="group" aria-label={t("拾音灯")}>
             {/* 拾音灯：「关」和各种灯效放在同一组里，一次只能选一个 */}
             <div ref={lightSegRef} className="seg-group" role="radiogroup" aria-label={t("拾音灯效果")} onClickCapture={reorder.onClickCapture}>
               <span className="seg-thumb" aria-hidden="true" />
@@ -619,8 +677,11 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
 
         {sleepOn && settings.sleepLyric && lyrics.status === "ready" && lyrics.synced && <SleepLyric lines={lines} offset={offset} />}
 
-        {!hideBase && modeLayers.map(({ key, leaving }) => (
-          <div key={key} className={`mode-layer${leaving ? " is-leaving" : " is-entering"}`} aria-hidden={leaving || undefined}>
+        {!hideBase && modeLayers.map(({ key, leaving, arriving }) => (
+          <div key={key} data-mode={key} data-arriving={arriving?"yes":"no"} data-resume={!uncover?"yes":"no"}
+            data-await={key==="lyrics" && settings.lightsOn?"yes":"no"}
+            className={`mode-layer${leaving ? " is-leaving" : ""}${key==="lyrics"&&inkStyle?" paper-page":""}`}
+            aria-hidden={leaving || undefined}>
             {key === "playlists" || key === "albums" ? (
               <Suspense fallback={null}><LibraryView
                 kind={key === "albums" ? "album" : "playlist"}
@@ -633,9 +694,9 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                 onCloseSearch={() => setSearchOpen(false)}
               /></Suspense>
             ) : key === "vinyl" ? (
-            <LiveVinyl
+            <LiveVinyl arriving={arriving} leaving={leaving}
               now={now}
-              artworkUrl={artwork?.dataUrl ?? null}
+              artworkUrl={retainedArt ?? null}
               palette={palette}
               settings={settings}
               update={update}
@@ -648,11 +709,11 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
             />
             ) : (
               <>
-                {settings.lightsOn && (
-                  <div className="light-layer is-entering">
+                {keepLight && (
+                  <div className={"light-layer"+(settings.lightsOn?"":" is-stopping")}>
                     <div className="light-dim">
                       <Suspense fallback={null}>
-                        <Lights3D
+                        <Lights3D enabled={settings.lightsOn} onDeep={setDeep}
                           style={settings.lightStyle}
                           tune={settings.profiles[settings.lightStyle] ?? initialTune}
                           gpu={settings.gpuEffects} stats={settings.showMetrics} battery={settings.autoBattery}
@@ -670,7 +731,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                           lyricScale={lyricScale(settings.lyricSize)}
                           font={`${settings.lyricWeight} 64px ${fontStack(settings.lyricFont)}`}
                           sung={sung}
-                          cover={showAlbum ? artwork?.dataUrl ?? null : null}
+                          cover={showAlbum ? retainedArt ?? null : null}
                         />
                       </Suspense>
                     </div>
@@ -678,19 +739,13 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                 )}
                 {/* 3D 时：墨晕把专辑缩小挪到左上的天空里，另外三种灯效把专辑收起来 */}
                 <section
-                  className={`fs-track${showAlbum && !(d3 && !ink) ? "" : " is-hidden"}${layout === "album" ? " is-solo" : d3 && ink ? " is-ink3d" : ""}`}
-                  aria-hidden={!showAlbum || (d3 && !ink) || undefined}
+                  className={`fs-track${showAlbum ? "" : " is-hidden"}${layout === "album" ? " is-solo" : ""}`}
+                  aria-hidden={!showAlbum || undefined}
                 >
-                  {artwork ? (
-                    // 墨晕里封面过一遍水墨滤镜
-                    ink ? (
-                      <InkCover key={artwork.dataUrl.length + (now?.title ?? "")} className="cover cover--ink cover-in" src={artwork.dataUrl} />
-                    ) : (
-                      <img key={artwork.dataUrl.length + (now?.title ?? "")} className="cover cover-in" src={artwork.dataUrl} alt="" />
-                    )
-                  ) : (
-                    <div className="cover cover--empty" />
-                  )}
+                  {retainedArt ? (
+                    inkStyle ? <InkCover className="cover cover--ink cover-in" src={retainedArt} />
+                    : <img className="cover cover-in" src={retainedArt} alt="" />
+                  ) : <div className="cover cover--empty" />}
                   <FitText key={now?.title ?? ""} className="title text-in" fitKey={now?.title ?? ""} minScale={0.7} wrap={false}>
                     {now?.title || t("没有在播放")}
                   </FitText>
@@ -704,7 +759,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
                   )}
                 </section>
 
-                <section className={`fs-lyrics${showLyrics && !lyrics3d ? "" : " is-hidden"}${layout === "lyrics" ? " is-solo" : ""}`} aria-live="polite" aria-hidden={!showLyrics || undefined}>
+                <section className={`fs-lyrics${showLyrics ? "" : " is-hidden"}${lyrics.synced?" timed":""}${layout === "lyrics" ? " is-solo" : ""}`} aria-live="polite" aria-hidden={!showLyrics || undefined}>
                   {lyrics.status === "loading" && <p className="hint">{t("正在找歌词…")}</p>}
                   {(lyrics.status === "none" || lyrics.status === "error") && now && (
                     <div className="hint">

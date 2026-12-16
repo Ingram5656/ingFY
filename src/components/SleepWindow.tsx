@@ -14,6 +14,7 @@ export const SLEEP_FRAMES: { id: SleepFrame; label: string }[] = [
 ];
 
 interface Props {
+  onReady:(painted:boolean)=>void;
   /** 雨量 0–100：0 是晴天，100 是瓢泼大雨 */
   rain: number;
   scene: SleepScene;
@@ -67,7 +68,7 @@ function useImage(src: string | null) {
  * 雾和雨滴由显卡画在同一层（水滴滑过的地方雾会被擦开）；显卡起不来时退回简单画法，
  * 雾用两张模糊的画布垫在下面。
  */
-export function SleepWindow({ rain, scene, frame, image, video, angle, thunder, playing, ambient, timerEndedAt }: Props) {
+export function SleepWindow({ onReady,rain, scene, frame, image, video, angle, thunder, playing, ambient, timerEndedAt }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const clearRef = useRef<HTMLCanvasElement>(null);
   const stormRef = useRef<HTMLCanvasElement>(null);
@@ -151,6 +152,8 @@ export function SleepWindow({ rain, scene, frame, image, video, angle, thunder, 
       c.fillStyle = "rgba(196,208,232,0.05)";
       c.fillRect(0, 0, dst.width, dst.height);
     }
+    onReady(true);
+    root.current?.setAttribute("data-painted","yes");
     const g = glass.current;
     if (g) {
       g.resize(w, h, Math.min(window.devicePixelRatio || 1, 1.5));

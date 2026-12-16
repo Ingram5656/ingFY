@@ -127,6 +127,10 @@ export function LyricScroller({ lines, index, progress, onSeek, spring, showTran
       const old = refs.current.get(state.anchor);
       const snap = !old || state.lines !== lines || !!manual || !spring ||
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if(!manual && state.lines===lines && Math.abs(focus-state.anchor)>3 &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        track.animate([{opacity:.36},{opacity:1}],{duration:180,easing:"ease-out"});
+      }
       if (old) state.y += state.center - center(old);
       state.lines = lines;
       state.anchor = focus;

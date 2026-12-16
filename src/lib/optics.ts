@@ -69,7 +69,7 @@ void main(){
   }
   if(zone.z>0.){
     vec2 q=abs((uv-zone.xy)/zone.zw);
-    c*=1.-.62*(1.-smoothstep(.44,1.17,max(q.x,q.y)));
+    c*=1.-.62*(1.-controls.w)*(1.-smoothstep(.44,1.17,max(q.x,q.y)));
   }
   result=vec4(clamp(c.rgb,vec3(0.),vec3(c.a)),min(1.,c.a));
 }`;
@@ -116,7 +116,7 @@ export function optics(canvas: HTMLCanvasElement) {
       gl.deleteTexture(texture);
       gl.deleteProgram(program);
     },
-    draw(src: HTMLCanvasElement, p: SceneProps, seconds: number, protect: number[]) {
+    draw(src: HTMLCanvasElement, p: SceneProps, seconds: number, protect: number[], depth: number) {
       if (gl.isContextLost()) return false;
       if (width !== src.width || height !== src.height) {
         width = canvas.width = src.width;
@@ -126,7 +126,7 @@ export function optics(canvas: HTMLCanvasElement) {
         gl.uniform2f(pixel, 1 / width, 1 / height);
       }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
-      gl.uniform4f(controls, p.reduce ? 0 : seconds, p.kick, ["hist", "ring", "wave", "ink"].indexOf(p.style), +p.on3d);
+      gl.uniform4f(controls, p.reduce ? 0 : seconds, p.kick, ["hist", "ring", "wave", "ink"].indexOf(p.style), depth);
       gl.uniform4f(audio, p.mid, p.bass, p.treble, p.drive);
       gl.uniform4f(look, p.tune.glow * 0.01, p.tune.depth * 0.01, p.tier * 0.5, p.reduce ? 0 : p.tune.particles * 0.01);
       gl.uniform4fv(zone, protect);

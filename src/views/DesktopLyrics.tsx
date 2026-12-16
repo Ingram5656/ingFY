@@ -151,11 +151,11 @@ export default function DesktopLyrics() {
         </div>
         <FitText className={`dl-line dl-line--top${activeTop ? " is-active" : ""}`} fitKey={`${top}\u001f${topRoma}`} minScale={0.55} wrap={false} data-tauri-drag-region>
           {lyrics.synced ? <Karaoke text={top} progress={karaokeTop && idx >= 0 ? progress : 0} /> : top}
-          {topRoma && <span className="dl-roma" data-tauri-drag-region>{topRoma}</span>}
+          {settings.deskShowRomaji && (topRoma||bottomRoma) && <span className="dl-roma" data-tauri-drag-region>{topRoma}</span>}
         </FitText>
         <FitText className={`dl-line dl-line--bottom${!activeTop ? " is-active" : ""}`} fitKey={`${bottom}\u001f${bottomRoma}`} minScale={0.55} wrap={false} data-tauri-drag-region>
           {lyrics.synced ? <Karaoke text={bottom} progress={karaokeBottom && idx >= 0 ? progress : 0} /> : bottom}
-          {bottomRoma && <span className="dl-roma" data-tauri-drag-region>{bottomRoma}</span>}
+          {settings.deskShowRomaji && (topRoma||bottomRoma) && <span className="dl-roma" data-tauri-drag-region>{bottomRoma}</span>}
         </FitText>
       </div>
     </div>

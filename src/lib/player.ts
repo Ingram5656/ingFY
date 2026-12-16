@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { FrameClock } from "./quality";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Artwork, LyricLine, LyricsResult, NowPlaying, Snapshot } from "./types";
@@ -51,12 +52,11 @@ export function usePosition(now: NowPlaying | null): number {
   useEffect(() => {
     if (!nowRef.current?.playing) return;
     let raf = 0;
-    let last = 0;
+    const clock = new FrameClock();
     const tick = (ts: number) => {
       raf = requestAnimationFrame(tick);
       // 高刷屏上 rAF 一秒一两百次，进度最多更新 60 次就够顺滑，省下一半以上的重绘
-      if (ts - last < 15) return;
-      last = ts;
+      if (!clock.due(ts,1000/60)) return;
       setPos(livePosition(nowRef.current));
     };
     raf = requestAnimationFrame(tick);

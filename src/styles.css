@@ -9,7 +9,7 @@
 .stage-lights.rotatable:active{cursor:grabbing;}
 .fs .stage-lights canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;animation:none;filter:saturate(var(--vivid,1));}
 .stage-lights canvas[hidden]{display:none}
-.fs.is-ink .fs .stage-lights canvas {filter:none}
+.fs.is-ink .stage-lights canvas {filter:none}
 .visual-metrics {position:absolute;bottom:6px;left:50%;translate:-50% 0;z-index:5;border-radius:8px;background:#111421c9;color:white;font:14px/1.7 Consolas,monospace;padding:1px 10px;pointer-events:none;}
 /* ===== 设计令牌（与设计稿一致）===== */
 :root {
@@ -112,6 +112,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .backdrop-motion::after { content: ""; position: absolute; inset: 0; background: radial-gradient(ellipse at 35% 55%, var(--c0), transparent 72%);
     opacity: calc(var(--bass, 0) * .19); transition: opacity 200ms ease-out; }
 }
+.backdrop-scene {position:absolute;inset:0;}
 .backdrop-motion { position: absolute; inset: 0; pointer-events: none; }
 
 /* 其他背景：纯色渐变、自定义图片、专辑封面放大 */
@@ -121,7 +122,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .fs-bg--image { inset: calc(-1 * var(--bg-blur, 0px)); filter: blur(var(--bg-blur, 0px)); }
 @keyframes reveal-cover { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: no-preference) {
-  .fs-bg--cover { animation: reveal-cover 1s ease both; }
+  .backdrop-scene {transition:opacity 1s ease;}
 }
 .fs-bg--cover { inset: -80px; filter: blur(max(24px, var(--bg-blur, 0px))) saturate(var(--vivid, 1)); }
 /* 背景暗度：一层半透明黑 */
@@ -228,6 +229,13 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .seg.seg--left { position: static; translate: none; margin-right: auto; }
 
 /* ===== 唱片模式（坐标按 1440×900 舞台） ===== */
+.vinyl-deck {position:absolute; inset:0; transform-origin:560px 470px; transform:translateY(-28px) scale(.88);}
+.fs[data-portrait=yes] .vinyl-deck {transform:translate(160px,-146px) scale(var(--deck-size));}
+.fs[data-portrait=yes] .vinyl-info {width:1020px;left:210px;top:calc(350px + 370px * var(--deck-size)); align-items:center;text-align:center;}
+.fs[data-portrait=yes] .vinyl-info .vinyl-edit {align-self:center;}
+.fs[data-portrait=yes] .vinyl-menu {left:50%;translate:-50% 0;width:590px;top:150px;}
+.vinyl-info h1 {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+.disc--motor {will-change:transform;}
 .vinyl-platter { position: absolute; left: 200px; top: 110px; width: 720px; height: 720px; border-radius: 50%;
   background: linear-gradient(160deg, rgba(255,255,255,0.18), rgba(255,255,255,0.04)); border: 1px solid rgba(255,255,255,0.3);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 40px 100px rgba(6,2,24,0.6); }
@@ -513,6 +521,10 @@ html.calm .light, html.calm .dl-glow span { animation-name: breathe !important; 
 .st-spotify { width: 44px; height: 44px; flex: none; border-radius: 50%; background: #1DB954; display: grid; place-items: center; }
 
 @media (prefers-reduced-motion: reduce) {
+  :root *, :root *::before, :root *::after {
+    animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count:1 !important;
+    transition-duration:.01ms !important;transition-delay:0ms !important;
+  }
   .light, .dl-glow span { animation: none; }
   .scroller-track, .scroll-line { transition: none; }
   .disc--spin { animation: none; }
@@ -529,11 +541,19 @@ html.calm .light, html.calm .dl-glow span { animation-name: breathe !important; 
 /* 用 :where 把优先级降到 0：子元素自己写的 pointer-events: none（比如唱片高光）要能生效，
    否则高光层会挡住下面的唱片，拖不动 */
 :where(.mode-layer) > :where(:not(.light-layer)) { pointer-events: auto; }
-.mode-layer.is-entering { animation: mode-in 0.32s var(--ease-apple) both; }
-.mode-layer.is-leaving { animation: mode-out 0.22s ease-in both; }
+.mode-layer { --page:1; }
+.mode-layer[data-arriving=yes] {opacity:0;}
+.travel-cover { position:absolute;left:0;top:0;width:340px;height:340px;transform-origin:0 0;object-fit:cover;
+ z-index:1;opacity:0;pointer-events:none; }
+.mode-layer .disc-label {opacity:var(--label-alpha,1);}
+.mode-layer .vinyl-platter,.mode-layer .vinyl-sheen,.mode-layer .vinyl-stage {scale:calc(.65 + .35 * var(--page));}
+.mode-layer .vinyl-info {translate:calc(52px * (1 - var(--page))) 0;}
+.mode-layer .fs-lyrics {translate:calc(42px * (1 - var(--page))) 0;}
+.fs:not([data-view=lyrics]) .seg--lights {opacity:0;pointer-events:none;visibility:hidden;translate:-50% -18px;}
+.fs .seg--lights {transition:opacity .24s, translate .35s var(--ease-apple),visibility .24s;}
+.fs:not([data-view=lyrics]) .seg--lights *{pointer-events:none;}
 .mode-layer.is-leaving * { pointer-events: none !important; }
-@keyframes mode-in { from { opacity: 0; transform: scale(1.025); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
-@keyframes mode-out { from { opacity: 1; transform: none; filter: none; } to { opacity: 0; transform: scale(0.975); filter: blur(6px); } }
+.fs:not([data-view=lyrics]) .mode-layer.paper-page .scroll-line {--k-sung:rgba(29,26,22,var(--alpha));--k-rest:var(--k-sung);}
 
 /* 分段控件：白色滑块在选项之间滑动（替代每个按钮自己的白底） */
 .seg.seg--left { position: relative; left: auto; }
@@ -552,15 +572,14 @@ html.calm .light, html.calm .dl-glow span { animation-name: breathe !important; 
 .seg.is-off .seg-group > .seg-thumb { background: rgba(255,255,255,0.25); box-shadow: none; }
 .seg.is-off .seg-group button[data-seg].is-on { background: transparent; color: #fff; }
 /* 灯效那条工具栏在切回歌词时浮现 */
-.seg--lights { animation: seg-in 0.32s var(--ease-apple) both; }
+.seg--lights { animation: seg-in 0.32s var(--ease-apple) backwards; }
 @keyframes seg-in { from { opacity: 0; transform: translateY(-6px) scale(0.96); } to { opacity: 1; transform: none; } }
 
 /* 灯效切换：新灯效从中间展开，旧的收拢淡出 */
 .light-layer { position: absolute; inset: 0; pointer-events: none; }
-.light-layer.is-entering { animation: light-in 0.42s var(--ease-apple) both; }
-.light-layer.is-leaving { animation: light-out 0.26s ease-in both; }
-@keyframes light-in { from { opacity: 0; transform: scale(0.92); filter: blur(14px); } to { opacity: 1; transform: none; filter: none; } }
-@keyframes light-out { from { opacity: 1; transform: none; filter: none; } to { opacity: 0; transform: scale(1.04); filter: blur(10px); } }
+.light-layer { transition:opacity .25s ease; }
+.light-layer.is-stopping { opacity:0; pointer-events:none; }
+.light-layer.is-stopping * {pointer-events:none!important;}
 
 /* 闲置：上下栏滑走，鼠标也藏起来 */
 .fs-top, .fs-bar { transition: transform 0.5s var(--ease-apple), opacity 0.4s ease; }
@@ -868,10 +887,12 @@ span.nl-cover { position: relative; overflow: hidden; display: block; }
 /* ===================== 全局动效补齐 ===================== */
 /* 退场：所有用 Presence 包起来的面板，关闭时缩小、模糊、淡出 */
 .presence { display: contents; }
-.presence.is-closing > * { animation: pop-out 0.24s cubic-bezier(0.4, 0, 1, 1) forwards !important; pointer-events: none !important; }
-.presence.is-closing > .sheet-backdrop, .presence.is-closing > .st-backdrop { animation: fade-out 0.24s ease forwards !important; }
-.presence.is-closing > .sheet-backdrop > .sheet, .presence.is-closing > .st-backdrop > .st-panel { animation: pop-out 0.24s cubic-bezier(0.4, 0, 1, 1) forwards !important; }
-.presence.is-closing > .toast { animation: toast-out 0.24s ease forwards !important; }
+.presence[data-closing=yes] * {pointer-events:none!important;}
+.dl-roma {min-height:1.25em;}
+@media(prefers-reduced-motion:no-preference) {
+  .dl .dl-line {transition:transform .4s var(--ease-apple),filter .28s ease,--k-sung .3s ease,--k-rest .3s ease,--line-on .3s ease;}
+  .dl .dl-line:not(.is-active) {transform:scale(.87);}
+}
 @keyframes pop-out { from { opacity: 1; } to { opacity: 0; transform: scale(0.94); filter: blur(6px); } }
 @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes toast-out { from { opacity: 1; translate: -50% 0; } to { opacity: 0; translate: -50% 8px; scale: 0.96; } }
@@ -884,7 +905,7 @@ span.nl-cover { position: relative; overflow: hidden; display: block; }
 .nl-row:active, .mm-link:active:not(:disabled), .share-line:active { transform: scale(0.98); }
 
 /* 换歌：封面和歌名淡入，不再生硬地跳 */
-.cover-in { animation: cover-in 0.6s var(--ease-apple) both; }
+.cover-in { animation: cover-in 0.6s var(--ease-apple) backwards; }
 @keyframes cover-in { from { opacity: 0; transform: scale(0.94); filter: blur(12px); } to { opacity: 1; transform: none; filter: none; } }
 .text-in { animation: text-in 0.5s 0.06s var(--ease-apple) both; }
 @keyframes text-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -893,7 +914,6 @@ span.nl-cover { position: relative; overflow: hidden; display: block; }
 .hint, .lib-empty, .nl-hint, .nl-empty { animation: text-in 0.45s var(--ease-apple) both; }
 
 @media (prefers-reduced-motion: reduce) {
-  .presence.is-closing > * { animation-duration: 0.01s !important; }
   .cover-in, .text-in, .hint, .lib-empty, .nl-hint, .nl-empty, .toast { animation: none; }
 }
 
@@ -924,8 +944,8 @@ span.nl-cover { position: relative; overflow: hidden; display: block; }
 .st-main-head h3 { margin: 0; font-size: 22px; font-weight: 800; }
 .st-done { height: 38px; padding: 0 20px; }
 .st-page { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 28px 28px 32px; display: flex; flex-direction: column; gap: 22px;
-  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.25) transparent; animation: st-page-in 0.35s var(--ease-apple) both; }
-@keyframes st-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.25) transparent; animation: st-page-in 0.24s var(--ease-apple) both; }
+@keyframes st-page-in { from { opacity: .48; transform: translateY(calc(14px * var(--direction,1))); } to { opacity: 1; transform: none; } }
 
 .st-group { display: flex; flex-direction: column; gap: 8px; }
 .st-group h4 { margin: 0 0 0 14px; font-size: 13px; font-weight: 600; color: rgba(255,255,255,0.6); }
@@ -1310,7 +1330,13 @@ html[data-window="island"], html[data-window="island"] body { background: transp
 /* 墨晕：封面过了水墨滤镜，是画在纸上的，不要卡片的边框、圆角和阴影 */
 .cover.cover--ink, .fs.is-ink .cover.cover--ink { display: block; border: 0; border-radius: 0; box-shadow: none; }
 /* 墨晕 3D：专辑缩小挪到左上的天空里，给山水和竖排的歌词让位置 */
-.fs-track.is-ink3d { transform: translate(-34px, -140px) scale(0.8); }
+.mode-layer .fs-lyrics.timed:not(.is-hidden) { opacity: var(--flat-list,1); transition-property:transform,filter; }
+.mode-layer:not(.paper-page) .fs-track:not(.is-hidden) {opacity:var(--flat-art,1);transition-property:transform,filter;}
+.mode-layer[data-deep=yes] .fs-lyrics.timed,.mode-layer[data-deep=yes]:not(.paper-page) .fs-track {visibility:hidden;pointer-events:none;}
+.mode-layer .fs-track .cover {filter:opacity(var(--travel,1));}
+.mode-layer.paper-page .fs-track:not(.is-solo) {translate:calc(-34px * var(--ink-move,0)) calc(-140px * var(--ink-move,0));scale:calc(1 - .2 * var(--ink-move,0));}
+.mode-layer.paper-page {color:#1d1a16;}
+.fs[data-portrait=yes] .mode-layer.paper-page .fs-track {translate:0 calc(-42px * var(--ink-move,0));}
 @media (prefers-reduced-motion: reduce) {
   .lights3d, .light-2d { animation: none; }
   .seg .seg-3d svg { transition: none; }
@@ -1392,8 +1418,8 @@ html[data-window="chat"]:has(.chat--dark), html[data-window="chat"]:has(.chat--d
 /* 新消息：先撑开高度（旧消息跟着往上滑），气泡再从头像那边弹出来 */
 .chat-grow { flex-shrink: 0; display: grid; grid-template-rows: 1fr; }
 .chat-grow > div { min-height: 0; overflow: hidden; }
-.chat-grow.is-new { animation: chat-grow 0.42s cubic-bezier(0.32, 0.72, 0, 1) both; }
-.chat-grow.is-new .chat-bub, .chat-grow.is-new .chat-stamp { animation: chat-pop 0.5s cubic-bezier(0.34, 1.5, 0.5, 1) 0.04s both; }
+.chat-grow.is-new { animation: chat-grow 0.26s cubic-bezier(0.32, 0.72, 0, 1) both; }
+.chat-grow.is-new .chat-bub, .chat-grow.is-new .chat-stamp { animation: chat-pop 0.32s cubic-bezier(0.34, 1.5, 0.5, 1) 0.04s both; }
 @keyframes chat-grow { from { grid-template-rows: 0fr; } to { grid-template-rows: 1fr; } }
 @keyframes chat-pop { from { opacity: 0; transform: scale(0.6) translateY(10px); } 40% { opacity: 1; } to { opacity: 1; transform: none; } }
 .chat-stamp { padding: 16px 0 4px; text-align: center; color: var(--muted); font-size: calc(var(--fs) - 3px); }
@@ -1478,21 +1504,30 @@ html[data-window="chat"]:has(.chat--dark), html[data-window="chat"]:has(.chat--d
 .fs[data-layout] .fs-bar {bottom:calc(40px - var(--margin));}
 .fs[data-layout] :is(.fs-list,.fs-full){bottom:calc(58px - var(--margin));}
 .fs[data-layout] .visual-metrics{bottom:calc(6px - var(--margin));}
-.fs[data-layout=both][data-portrait=no][data-three=no] .fs-track{left:calc(96px - var(--side));}
-.fs[data-layout=both][data-portrait=no][data-three=no] .fs-lyrics {right:calc(80px - var(--side));}
-.fs[data-layout][data-portrait=yes][data-three=no] .fs-lyrics:not(.is-hidden){
+.fs[data-layout=both][data-portrait=no] .fs-track{left:calc(96px - var(--side));}
+.fs[data-layout=both][data-portrait=no] .fs-lyrics {right:calc(80px - var(--side));}
+.fs[data-layout][data-portrait=yes] .fs-lyrics:not(.is-hidden){
   left:130px;right:130px;top:calc(250px - var(--margin));bottom:calc(180px - var(--margin));transform:none;
 }
-.fs[data-layout=both][data-portrait=yes][data-three=no] .fs-track {
+.fs[data-layout=both][data-portrait=yes] .fs-track {
   top:var(--album-top);left:550px;align-items:center;text-align:center;
   transform:scale(var(--cover-scale));transform-origin:50% 0;
 }
-.fs[data-layout=both][data-portrait=yes][data-three=no] .fs-lyrics:not(.is-hidden){top:calc(442px - var(--margin)*.02);}
-.fs[data-lamp=ring][data-three=no] .fs-track:not(.is-hidden) .cover {border-radius:50%;scale:.88;box-shadow:0 12px 40px #10082655;}
-.fs[data-layout=both][data-portrait=no][data-three=no][data-lamp=ring] .fs-track {align-items:center;text-align:center;}
-.fs[data-layout=both][data-portrait=no][data-three=no][data-lamp=ring] .cover {margin-bottom:88px;}
-.fs[data-layout=both][data-portrait=yes][data-three=no][data-lamp=ring] .cover{margin-bottom:56px;}
-.fs[data-layout=both][data-portrait=yes][data-three=no][data-lamp=ring] .fs-lyrics:not(.is-hidden){top:calc(480px - var(--margin)*.02);}
+.fs[data-layout=both][data-portrait=yes] .fs-lyrics:not(.is-hidden){top:calc(442px - var(--margin)*.02);}
+.fs[data-lamp=ring] .fs-track:not(.is-hidden) .cover {border-radius:50%;scale:.88;box-shadow:0 12px 40px #10082655;}
+.fs[data-layout=both][data-portrait=no] .fs-track > :is(.title,.artist,.album,.lyric-src) {
+  width:fit-content; max-width:100%; transition:translate .52s var(--ease-apple);
+}
+.fs[data-layout=both][data-portrait=no][data-lamp=ring] .fs-track > :is(.title,.artist,.album,.lyric-src) {
+  translate:calc(170px - 50%) 0;text-align:center;
+}
+.fs[data-layout] .cover {transition:margin-bottom .52s var(--ease-apple),border-radius .52s var(--ease-apple),scale .52s var(--ease-apple);}
+@starting-style { .light-layer:not(.is-stopping) { opacity:0; } }
+.fs[data-layout=both][data-portrait=no][data-lamp=ring] .cover {margin-bottom:88px;}
+.fs[data-layout=both][data-portrait=yes][data-lamp=ring] .cover{margin-bottom:56px;}
+.fs[data-layout=both][data-portrait=yes][data-lamp=ring] .fs-lyrics:not(.is-hidden){top:calc(480px - var(--margin)*.02);}
+.fs[data-layout=both][data-portrait=yes] .fs-lyrics:not(.is-hidden){transition:top .52s var(--ease-apple);}
+.fs[data-portrait=yes] .vinyl-info .artist,.fs[data-portrait=yes] .vinyl-info .album {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .fs[data-layout] {overflow:clip;}
 .fs[data-layout][data-portrait=yes] .scroll-line {text-align:center;transform-origin:center;}
 .fs[data-layout][data-portrait=yes] .fs-lyrics .scroll-line.is-active {transform-origin:center;}
@@ -1578,9 +1613,12 @@ html[data-window="chat"]:has(.chat--dark), html[data-window="chat"]:has(.chat--d
   radial-gradient(120% 100% at 50% 45%, transparent 55%, rgba(6,4,20,0.5) 100%); }
 @keyframes sleep-in { from { opacity: 0; transform: scale(1.03); } to { opacity: 1; transform: none; } }
 @keyframes sleep-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(1.02); } }
-.presence.is-closing > .sleep { animation: sleep-out 0.45s ease-in forwards !important; }
+
 /* 进助眠模式：原来的歌词、唱片先收起来 */
-.fs.is-sleepmode .mode-layer { animation: mode-out 0.3s ease-in both !important; pointer-events: none; }
+.sleep:not([data-painted=yes]) {opacity:0;animation:none;}
+.fs.is-sleepmode.is-painted .mode-layer { opacity:0!important;transition:opacity .42s ease;pointer-events:none; }
+.fs.is-sleepmode.is-painted .sleep {animation-name:fade-in;}
+.fs .sleep {animation-name:fade-in;}
 .fs.is-sleepmode .mode-layer * { pointer-events: none !important; }
 
 /* 顶栏左边：助眠模式的标记和退出 */

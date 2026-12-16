@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { useLayoutEffect,lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import type { Settings, BackgroundKind, BasePref } from "../lib/settings";
@@ -679,11 +679,18 @@ export function SettingsPanel(p: Props) {
   const hasVideo = videoPoster !== null;
   const [importing, setImporting] = useState(false);
   const [page, setPageRaw] = useState<PageId>(lastPage);
+  const pagesTop=useRef(new Map<PageId,number>());
+  const pane=useRef<HTMLDivElement|null>(null);
+  const direction=useRef(1);
   const setPage = (id: PageId) => {
+    if(id===page)return;
+    pagesTop.current.set(page,pane.current?.scrollTop??0);
+    direction.current=NAV.findIndex(item=>item.id===id)>NAV.findIndex(item=>item.id===page)?1:-1;
     openSettingsPage(id);
     setPageRaw(id);
   };
 
+  useLayoutEffect(()=>{if(pane.current)pane.current.scrollTop=pagesTop.current.get(page)??0;},[page]);
   const pickImage = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -1240,7 +1247,7 @@ export function SettingsPanel(p: Props) {
               {t("完成")}
             </button>
           </header>
-          <div className="st-page" key={page}>
+          <div ref={pane} className="st-page" key={page} style={{"--direction":direction.current} as CSSProperties}>
             {pages[page]}
           </div>
         </div>

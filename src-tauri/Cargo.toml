@@ -1,6 +1,6 @@
 [package]
 name = "ingfy"
-version = "4.1.0"
+version = "4.1.1"
 description = "ingfy：液态玻璃动态歌词"
 edition = "2021"
 

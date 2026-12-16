@@ -1,26 +1,119 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type * as React from "react";
 
-/**
- * 交叉淡化：值变化时，旧值再保留 ms 毫秒（标记 leaving），让新旧两层同时做进出动画。
- * 返回的列表按 key 渲染，旧实例不会被重新挂载。
- */
-export function useCrossfade<T extends string>(value: T, ms: number): { key: T; leaving: boolean }[] {
-  const [items, setItems] = useState<{ key: T; leaving: boolean }[]>([{ key: value, leaving: false }]);
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) {
-      first.current = false;
+import { advance, ramp } from "./transition";
+
+export function useReducedMotion(){
+  const [reduce,set] = useState(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(()=>{
+    const media=matchMedia("(prefers-reduced-motion: reduce)");
+    const change=()=>set(media.matches);
+    media.addEventListener("change",change);
+    return ()=>media.removeEventListener("change",change);
+  },[]);
+  return reduce;
+}
+
+// Keep a disabled effect mounted for its last frame, without keeping a live
+// audio subscription. Re-enabling during the fade reuses the same canvas.
+export function useRetained(show:boolean,ms:number) {
+  const [keep,set]=useState(show);
+  useLayoutEffect(()=>{
+    if(show){set(true);return;}
+    const id=setTimeout(()=>set(false),ms);
+    return ()=>clearTimeout(id);
+  },[show,ms]);
+  return show||keep;
+}
+
+function moveSleeve(host:HTMLElement,lyrics:HTMLElement,vinyl:HTMLElement,p:number){
+  const image=host.querySelector<HTMLImageElement>(".travel-cover");
+  const source=lyrics.querySelector<HTMLElement>(".fs-track:not(.is-hidden) .cover");
+  const disc=vinyl.querySelector<HTMLElement>(".vinyl-stage");
+  if(!image || !source || !disc || !image.complete || !image.naturalWidth) return;
+  const root=image.parentElement!.getBoundingClientRect();
+  const zoom=root.width/1440;
+  if(!zoom)return;
+  const a=source.getBoundingClientRect(),b=disc.getBoundingClientRect();
+  const projected=lyrics.dataset.card?.split(",").map(Number);
+  const [x,y,r]=projected??[(a.left+a.width/2-root.x)/zoom,(a.top+a.height/2-root.y)/zoom,a.width/(2*zoom)];
+  const q=ramp(p,.08,.66);
+  const width=2*r*(1-q)+b.width*.358/zoom*q;
+  const tx=x*(1-q)+(b.x+b.width/2-root.x)/zoom*q-width/2;
+  const ty=y*(1-q)+(b.y+b.height/2-root.y)/zoom*q-width/2;
+  const round=projected?6:parseFloat(getComputedStyle(source).borderRadius)>35?50:9;
+  const platter=disc.querySelector<HTMLElement>(".disc--motor");
+  const degrees=parseFloat(platter?.style.transform.slice(7)??"0")||0;
+  const previous=Number(image.dataset.turn??0);
+  const angle=degrees+Math.round((previous-degrees)/360)*360;
+  image.dataset.turn=String(angle);
+  const rotation=angle*ramp(p,.4,.68);
+  image.style.transform="translate3d("+(tx+width/2)+"px,"+(ty+width/2)+"px,0) rotate("+rotation+"deg) scale("+width/340+") translate(-50%,-50%)";
+  image.style.borderRadius=round+(50-round)*q+"%";
+  image.style.opacity=String(ramp(p,0,.09)*(1-ramp(p,.65,.83)));
+  if(!projected) source.style.setProperty("--travel",String(1-ramp(p,0,.1)));
+  else lyrics.dataset.travel=String(1-ramp(p,0,.1));
+  vinyl.style.setProperty("--label-alpha", String(ramp(p,.63,.8)));
+}
+
+// Layer identities stay stable while the user changes direction. No enter/exit
+// keyframe restarts, and the previous page stays put while a lazy view loads.
+export function usePageLayers<T extends string>(host:RefObject<HTMLElement|null>,value:T,reduce:boolean){
+  const [keys,setKeys]=useState<T[]>([value]);
+  const weights=useRef(new Map<string,number>([[value,1]]));
+  useLayoutEffect(()=>{
+    if(!keys.includes(value)){
+      setKeys([...keys,value]);
       return;
     }
-    setItems((prev) => [
-      ...prev.filter((it) => it.key !== value).map((it) => ({ ...it, leaving: true })),
-      { key: value, leaving: false },
-    ]);
-    const t = window.setTimeout(() => setItems((prev) => prev.filter((it) => !it.leaving)), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return items;
+    const root=host.current;
+    if(!root||keys.length===1)return;
+    const layers=Array.from(root.querySelectorAll<HTMLElement>(".mode-layer[data-mode]"));
+    const target=layers.find(el=>el.dataset.mode===value);
+    if(!target){setKeys([value]);weights.current=new Map([[value,1]]);return;}
+    layers.forEach(el=>{el.inert=el!==target;});
+    const lyrics=layers.find(el=>el.dataset.mode==="lyrics");
+    const disc=layers.find(el=>el.dataset.mode==="vinyl");
+    const pair=!!lyrics&&!!disc&&layers.length===2;
+    if(pair)lyrics.dispatchEvent(new Event("sleeve-start"));
+    const state=weights.current;
+    const start=performance.now();
+    let last=start,id=0;
+    const step=(now:number)=>{
+      const dt=Math.max(0,Math.min(64,now-last));last=now;
+      const ready=target.firstElementChild && (target.dataset.await!=="yes" || target.dataset.ready==="yes");
+      const waiting=!ready && now-start<1800;
+      let done=!waiting;
+      for(const el of layers){
+        const key=el.dataset.mode!;
+        const end=key===value?1:0;
+        const prev=state.get(key)??0;
+        const w=waiting?prev:advance(prev,end,dt,reduce?0:pair?750:380);
+        state.set(key,w);
+        if(w!==end)done=false;
+        const alpha=pair && !reduce ? key==="lyrics"?ramp(w,.3,.98):ramp(w,.18,.78):ramp(w);
+        el.style.opacity=String(alpha);
+        el.style.setProperty("--page",String(ramp(w)));
+      }
+      if(pair && !reduce) moveSleeve(root,lyrics,disc,state.get("vinyl")??0);
+      if(done){
+        state.clear();state.set(value,1);
+        target.style.removeProperty("opacity");
+        target.style.removeProperty("--page");
+        setKeys([value]);
+      }else id=requestAnimationFrame(step);
+    };
+    step(start);
+    return ()=>{
+      cancelAnimationFrame(id);
+      const image=root.querySelector<HTMLElement>(".travel-cover");
+      if(image){image.style.opacity="0";if(state.size===1)delete image.dataset.turn;}
+      lyrics?.querySelector<HTMLElement>(".cover")?.style.removeProperty("--travel");
+      if(lyrics)delete lyrics.dataset.travel;
+      disc?.style.removeProperty("--label-alpha");
+    };
+  },[keys,value,reduce,host]);
+  return keys.map(key=>({key,leaving:key!==value,arriving:keys.length>1 && key===value}));
 }
 
 /**

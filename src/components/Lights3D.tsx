@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { depthMix } from "../lib/transition";
 import { FrameBudget, FrameClock, levels } from "../lib/quality";
 import { music, onAudioLevels, windowActive } from "../lib/audio";
 import { usePositionRef } from "../lib/playhead";
@@ -31,6 +32,8 @@ type Props = Omit<
   stats: boolean;
   battery: boolean;
   gpu: boolean;
+  enabled: boolean;
+  onDeep: (deep: boolean) => void;
 };
 
 // One animator survives mode changes. The WebGL pass samples the finished
@@ -75,16 +78,17 @@ export function Lights3D(p: Props) {
     a.bands.fill(0);
     a.time = a.beat = -Infinity;
     pending.current = true;
-    if (!p.playing || !p.reactive) return;
+    if (!p.enabled || !p.playing || !p.reactive) return;
     return onAudioLevels((b) => {
       a.time = performance.now();
       for (let i = 0; i < 64; i++) a.bands[i] = b[i] || 0;
       if (music.onset) a.beat = music.hit;
     });
-  }, [p.playing, p.reactive, p.track]);
+  }, [p.playing, p.reactive, p.track, p.enabled]);
   useEffect(() => {
     wake.current();
   }, [
+    p.enabled,
     p.style,
     p.tune,
     p.playing,
@@ -114,6 +118,23 @@ export function Lights3D(p: Props) {
       canvas = raw.current!,
       screen = fx.current!,
       g = canvas.getContext("2d")!;
+    const layer = view.closest<HTMLElement>(".mode-layer")!;
+    let lastDepth = -1;
+    let deep = false;
+    let initial = live.current.on3d && (layer.dataset.arriving === "yes" || layer.dataset.resume === "yes");
+    const sync = (depth: number) => {
+      if (depth === lastDepth) return;
+      const levels = depthMix(depth);
+      layer.style.setProperty("--flat-list", String(levels.list));
+      layer.style.setProperty("--flat-art", String(1 - levels.album));
+      layer.style.setProperty("--ink-move", String(levels.camera));
+      layer.dataset.deep = depth >= 0.55 ? "yes" : "no";
+      if (deep !== depth >= 0.6) {
+        deep = depth >= 0.6;
+        live.current.onDeep(deep);
+      }
+      lastDepth = depth;
+    };
     const mq = matchMedia("(prefers-reduced-motion: reduce)");
     const budget = new FrameBudget(),
       clock = new FrameClock(),
@@ -192,8 +213,21 @@ export function Lights3D(p: Props) {
       }
       const c = live.current,
         a = input.current;
+      if (!c.enabled) {
+        // Hold the last rendered frame while the layer fades, without
+        // reactivating the audio input or drawing a second set of lyrics.
+        if (lastDepth > 0.55) {
+          sync(0.55);
+          sleep(145);
+        } else {
+          sync(0);
+          sleep(350);
+        }
+        return;
+      }
       const reduce = mq.matches;
       let scene = sceneRef.current;
+      if (!c.on3d) initial = false;
       if (!c.on3d && scene && scene.k === 0) {
         scene = sceneRef.current = null;
         loaded = false;
@@ -201,7 +235,13 @@ export function Lights3D(p: Props) {
       const target = tierFor(c.tune, budget.index, onBattery.current);
       if (c.playing) paused = 0;
       else if (!paused) paused = now;
-      const idle = paused && now > forced && now - paused > 1200 && !scene?.dragging;
+      const idle =
+        layer.dataset.travel === undefined &&
+        !(scene && scene.k !== Number(c.on3d)) &&
+        paused &&
+        now > forced &&
+        now - paused > 1200 &&
+        !scene?.dragging;
       if (idle && !c.tune.breathe && (!scene || Math.abs(scene.yaw) < 0.002) && Math.abs(position.current - quiet) < 1) {
         if (c.stats && label.current) label.current.textContent = "0 FPS  ·  0.0 ms";
         infoAt = now;
@@ -303,17 +343,22 @@ export function Lights3D(p: Props) {
       if (c.on3d && !scene && !loaded) {
         loaded = true;
         void import("../lib/scene3d")
-          .then(({ Scene3D }) => {
+          .then(async ({ Scene3D, BRUSH }) => {
+            const current = live.current;
+            const art = layer.querySelector<HTMLImageElement>("img.cover");
+            await Promise.allSettled([document.fonts.load(current.style === "ink" ? BRUSH : current.font), art?.decode()]);
             if (!alive) return;
             if (!live.current.on3d) {
               loaded = false;
               return;
             }
-            sceneRef.current = new Scene3D(canvas, props, 0);
+            sceneRef.current = new Scene3D(canvas, props, initial ? 1 : 0);
+            initial = false;
             dirty = true;
             update();
           })
           .catch(() => {
+            layer.dataset.ready = "yes";
             if (alive) void invoke("report_fault", { kind: "render", line: 0, column: 0 }).catch(() => {});
           });
       }
@@ -321,12 +366,44 @@ export function Lights3D(p: Props) {
       if (scene && three) {
         scene.props = props;
         scene.pushBands(bands, now);
+        scene.sleeveAlpha = Number(layer.dataset.travel ?? 1);
+        scene.transitionMs = dt * 1000;
+        if (c.album && c.style !== "ink" && (scene.k < 1 || !scene.anchor || !c.on3d)) {
+          const cover = layer.querySelector<HTMLElement>(".fs-track .cover");
+          if (cover) {
+            const b = cover.getBoundingClientRect();
+            scene.anchor = [
+              720 + (b.x + b.width / 2 - innerWidth / 2) / scale,
+              450 + (b.y + b.height / 2 - innerHeight / 2) / scale,
+              b.width / (2 * scale),
+            ];
+          } else scene.anchor = null;
+        } else if (!c.album || c.style === "ink") scene.anchor = null;
         scene.frame(now, elapsed);
+        if (scene.coverC) {
+          layer.dataset.card = scene.coverC.join(",");
+        } else if (layer.dataset.card) delete layer.dataset.card;
       } else {
+        if (layer.dataset.card) delete layer.dataset.card;
         g.resetTransform();
         g.clearRect(0, 0, canvas.width, canvas.height);
       }
-      const cross = unit((now - fade) / 600);
+      const depth = scene?.k ?? 0;
+      const mix = depthMix(depth);
+      sync(depth);
+      if (!initial && layer.dataset.ready !== "yes") layer.dataset.ready = "yes";
+      // Scale the premultiplied scene before adding the flat surface. Never
+      // leave a full-strength foreground row behind the incoming spectrum.
+      if (three && mix.scene < 1) {
+        g.save();
+        g.resetTransform();
+        g.globalCompositeOperation = "destination-in";
+        g.globalAlpha = mix.scene;
+        g.fillStyle = "#000";
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        g.restore();
+      }
+      const cross = reduce ? 1 : unit((now - fade) / 600);
       if (cross < 1) {
         g.save();
         g.resetTransform();
@@ -334,7 +411,7 @@ export function Lights3D(p: Props) {
         g.drawImage(old, 0, 0, canvas.width, canvas.height);
         g.restore();
       } else if (old.width) old.width = 0;
-      const blend = three ? Math.max(1 - unit(scene!.k * 3), Math.sin(Math.PI * cross) * 0.36) : 1;
+      const blend = 1 - mix.scene;
       if (blend > 0.001) {
         g.save();
         g.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
@@ -344,7 +421,7 @@ export function Lights3D(p: Props) {
       // The lyric column is a quiet zone. Use the current layout, including
       // portrait screens and hidden album art, without reflow in each frame.
       const area =
-        !three && c.lines
+        mix.optics < 1 && c.lines
           ? c.portrait
             ? [0.5, c.album ? 0.37 : 0.52, 0.45, 0.22]
             : [0.5 + (c.album ? 260 / w : 0), 0.55, 535 / w, 350 / h]
@@ -355,7 +432,7 @@ export function Lights3D(p: Props) {
         try {
           gl ??= optics(screen);
           if (!gl) blocked = true;
-          else using = gl.draw(canvas, props, elapsed, area);
+          else using = gl.draw(canvas, props, elapsed, area, mix.optics);
         } catch {
           gl?.dispose();
           gl = null;
@@ -376,6 +453,7 @@ export function Lights3D(p: Props) {
         const veil = g.createRadialGradient(area[0], 1 - area[1], 0, area[0], 1 - area[1], Math.max(area[2], area[3]));
         veil.addColorStop(0, "#000c");
         veil.addColorStop(1, "#0000");
+        g.globalAlpha = 1 - mix.optics;
         g.fillStyle = veil;
         g.globalCompositeOperation = "destination-out";
         g.fillRect(0, 0, 1, 1);
@@ -407,6 +485,7 @@ export function Lights3D(p: Props) {
       if (idle) sleep(66);
       else raf = requestAnimationFrame(frame);
     };
+    layer.addEventListener("sleeve-start", update);
     wake.current = update;
     window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", resize);
@@ -421,6 +500,9 @@ export function Lights3D(p: Props) {
       cancelAnimationFrame(raf);
       clearTimeout(timer);
       gl?.dispose();
+      sync(0);
+      delete layer.dataset.card;
+      layer.removeEventListener("sleeve-start", update);
       wake.current = () => {};
       sceneRef.current = null;
       window.removeEventListener("resize", resize);

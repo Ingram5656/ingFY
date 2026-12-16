@@ -196,7 +196,7 @@ export default function Island() {
       apply();
       return;
     }
-    const timer = setTimeout(apply, MORPH_MS);
+    const timer = setTimeout(apply, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : MORPH_MS);
     return () => clearTimeout(timer);
   }, [open, showNotice, big, hasClock, scale]);
 

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { motor } from "../lib/transition";
+import { useReducedMotion } from "../lib/motion";
+import { useLayoutEffect, useMemo, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { NowPlaying } from "../lib/types";
 import { trackKey } from "../lib/types";
 import type { Settings, VinylLook, VinylPrefs } from "../lib/settings";
@@ -31,16 +33,52 @@ interface DiscProps {
   /** 直径（px） */
   size: number;
   spinning?: boolean;
+  track?: string;
+  entry?: boolean;
   label?: ReactNode;
   className?: string;
 }
 
+// Store only angle and speed, never the old images or elements.
+const poses=new Map<string,{angle:number,speed:number}>();
+function usePlatter(track?:string,spin?:boolean,entry?:boolean) {
+  const ref=useRef<HTMLDivElement>(null);
+  const delay=useRef(!!entry);
+  useLayoutEffect(()=>{
+    if(!track || spin===undefined)return;
+    const el=ref.current!;
+    const media=matchMedia("(prefers-reduced-motion: reduce)");
+    const pose=poses.get(track)??{angle:0,speed:0};
+    poses.delete(track);poses.set(track,pose);
+    if(poses.size>12)poses.delete(poses.keys().next().value!);
+    let id=0,last=performance.now(),start=last+(delay.current?260:0);
+    delay.current=false;
+    const update=(now:number)=>{
+      cancelAnimationFrame(id);
+      if(media.matches){pose.speed=0;el.style.transform="none";return;}
+      if(now>=start){
+        const step=motor(pose.speed,spin,Math.max(0,Math.min(80,now-last)));
+        pose.speed=step.speed;pose.angle=(pose.angle+step.angle)%360;
+      }
+      last=now;
+      el.style.transform="rotate("+pose.angle+"deg)";
+      if(spin||pose.speed>0)id=requestAnimationFrame(update);
+    };
+    const sync=()=>update(performance.now());
+    sync();media.addEventListener("change",sync);
+    return ()=>{cancelAnimationFrame(id);media.removeEventListener("change",sync);};
+  },[track,spin]);
+  return ref;
+}
+
 /** 唱片本体：底色 + 斑点 + 沟槽纹 + 中间标签 + 轴心。转动时整张一起转 */
-export function Disc({ look, seed, a, b, size, spinning, label, className }: DiscProps) {
-  const g = discLook(look, seed, a, b);
+export function Disc({ look, seed, a, b, size, spinning, label, className,track,entry }: DiscProps) {
+  const platter=usePlatter(track,spinning,entry);
+  const g = useMemo(()=>discLook(look, seed, a, b),[look, seed,a,b]);
   return (
     <div
-      className={`disc${spinning === undefined ? "" : " disc--spin"}${spinning === false ? " is-stopped" : ""}${className ? " " + className : ""}`}
+      ref={platter}
+      className={`disc${track ? " disc--motor":spinning === undefined ? "" : " disc--spin"}${spinning === false ? " is-stopped" : ""}${className ? " " + className : ""}`}
       style={{ width: size, height: size, background: g.bg, "--u": `${size / 100}px`, "--groove": g.groove } as CSSProperties}
     >
       {g.spots.map((s, i) => (
@@ -70,6 +108,7 @@ export function Disc({ look, seed, a, b, size, spinning, label, className }: Dis
 // ---------- 唱片模式 ----------
 
 interface Snapshot {
+  key:string;
   look: VinylLook;
   seed: number;
   a: string;
@@ -80,6 +119,8 @@ interface Snapshot {
 }
 
 interface Props {
+  arriving:boolean;
+  leaving:boolean;
   now: NowPlaying | null;
   position: number;
   artworkUrl: string | null;
@@ -104,17 +145,27 @@ const SWAP_MS = 650;
 /** 抬针 / 落针用时：切歌、暂停、继续都用这个速度 */
 const DROP_MS = 400;
 
-function randomLook(): VinylLook {
-  return LOOK_IDS[Math.floor(Math.random() * LOOK_IDS.length)];
+const sessionSalt=String(Math.random());
+function pressing(key:string){
+  const randomSeed=Math.abs(seedFrom(sessionSalt+key));
+  return {key,randomLook:LOOK_IDS[randomSeed%LOOK_IDS.length],randomSeed};
 }
 
 export function VinylView(p: Props) {
   const { now, settings: s } = p;
   const key = now?.title ? trackKey(now) : "";
   const random = s.vinylLook === "random";
+  const reduced = useReducedMotion();
+  const [entering,setEntering]=useState(p.arriving&&!reduced);
+  useEffect(()=>{
+    if(!entering)return;
+    if(!p.arriving || reduced){setEntering(false);return;}
+    const timer=setTimeout(()=>setEntering(false),445);
+    return ()=>clearTimeout(timer);
+  },[entering,p.arriving,reduced]);
 
   // 当前唱片：随机模式下每次换歌随机抽一种外观和斑点；否则同一首歌固定同一张
-  const [cur, setCur] = useState(() => ({ key, randomLook: randomLook(), randomSeed: Math.floor(Math.random() * 1e6) }));
+  const [cur, setCur] = useState(() => (pressing(key)));
   const [outgoing, setOutgoing] = useState<Snapshot | null>(null);
   const [phase, setPhase] = useState<"idle" | "lift" | "swap">("idle");
   const [dir, setDir] = useState<1 | -1>(1);
@@ -126,7 +177,7 @@ export function VinylView(p: Props) {
     s.vinylColorMode === "custom" ? [s.vinylA, s.vinylB] : [p.palette[1] ?? "#FF6F91", p.palette[p.palette.length - 1] ?? "#6F48C6"];
   const look: VinylLook = random ? cur.randomLook : (s.vinylLook as VinylLook);
   const seed = random ? cur.randomSeed : seedFrom(key || "nige");
-  const snap: Snapshot = { look, seed, a: colors[0], b: colors[1], art: p.artworkUrl, title: now?.title ?? "", artist: now?.artist ?? "" };
+  const snap: Snapshot = { key,look, seed, a: colors[0], b: colors[1], art: p.artworkUrl, title: now?.title ?? "", artist: now?.artist ?? "" };
 
   // ---- 拖唱片换歌：按住唱片左右拖，像在唱机上推开一张唱片 ----
   // 往左推过一定距离 = 下一首，往右 = 上一首；没推够就弹回来
@@ -136,7 +187,7 @@ export function VinylView(p: Props) {
   const flung = useRef(false);
   const flingTimer = useRef<ReturnType<typeof setTimeout>>();
   const stageScale = (el: HTMLElement) => {
-    const stage = el.closest(".fs-stage") as HTMLElement | null;
+    const stage = el.closest(".vinyl-deck") as HTMLElement | null;
     return stage ? stage.getBoundingClientRect().width / 1440 : 1;
   };
   const discDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -195,8 +246,8 @@ export function VinylView(p: Props) {
   // 换歌：抬针 → 旧唱片滑出、新唱片滑入 → 落针
   useEffect(() => {
     if (key === cur.key) return;
-    const next = { key, randomLook: randomLook(), randomSeed: Math.floor(Math.random() * 1e6) };
-    if (!cur.key || !key || !lastSnap.current) {
+    const next = pressing(key);
+    if (reduced || !cur.key || !key || !lastSnap.current) {
       // 不播换片动画的情况（刚启动、两首歌之间短暂没有歌名）：把状态收拾干净，
       // 免得上一次被打断的换片停在半路，唱片和唱针一直不能拖
       setCur(next);
@@ -277,7 +328,7 @@ export function VinylView(p: Props) {
   const lo = Math.min(ARM_OUTER, ARM_INNER);
   const hi = Math.max(ARM_OUTER, ARM_INNER);
   const angleAt = (e: PointerEvent<HTMLElement>) => {
-    const stage = e.currentTarget.closest(".fs-stage") as HTMLElement | null;
+    const stage = e.currentTarget.closest(".vinyl-deck") as HTMLElement | null;
     if (!stage) return null;
     const r = stage.getBoundingClientRect();
     const k = r.width / 1440; // 舞台按 1440 宽等比缩放
@@ -334,7 +385,7 @@ export function VinylView(p: Props) {
 
   const dragging = dragAngle !== null;
   // 唱针该不该落在唱片上：暂停、换唱片、推唱片时都抬起来回到架上
-  const onRecord = playing && settled && !discDrag;
+  const onRecord = playing && settled && !discDrag && !entering && !p.leaving;
   const liveAngle = ARM_OUTER + (ARM_INNER - ARM_OUTER) * progress;
   // 抬针 / 落针的那一下：用快的速度，并且途中目标角度定住不动。
   // 不定住的话，播放进度每帧都在改目标角度，过渡动画被反复从头开始，唱针就会越走越慢、半天回不到位
@@ -370,6 +421,7 @@ export function VinylView(p: Props) {
 
   return (
     <>
+      <div className="vinyl-deck">
       <div className="vinyl-platter" aria-hidden="true" />
 
       <div
@@ -390,12 +442,12 @@ export function VinylView(p: Props) {
       >
         {outgoing && (
           <div className={`vinyl-slot${phase === "swap" ? (dir > 0 ? " out-left" : " out-right") : ""}`}>
-            <Disc look={outgoing.look} seed={outgoing.seed} a={outgoing.a} b={outgoing.b} size={RECORD} spinning={false} label={labelFor(outgoing)} />
+            <Disc look={outgoing.look} seed={outgoing.seed} a={outgoing.a} b={outgoing.b} size={RECORD} track={outgoing.key} spinning={false} label={labelFor(outgoing)} />
           </div>
         )}
         {phase !== "lift" && (
           <div className={`vinyl-slot${phase === "swap" ? (dir > 0 ? " in-right" : " in-left") : ""}`}>
-            <Disc look={look} seed={seed} a={colors[0]} b={colors[1]} size={RECORD} spinning={playing && settled} label={labelFor(snap)} />
+            <Disc look={look} seed={seed} a={colors[0]} b={colors[1]} size={RECORD} track={cur.key} entry={p.arriving} spinning={playing && settled && !p.leaving} label={labelFor(snap)} />
           </div>
         )}
       </div>
@@ -441,6 +493,7 @@ export function VinylView(p: Props) {
         </span>
       </div>
 
+      </div>
       <div className={`vinyl-info${settled ? "" : " is-changing"}`}>
         <h1>{now?.title || t("没有在播放")}</h1>
         <p className="artist">{now?.artist || t("在 Spotify 或其他播放器里放一首歌")}</p>
