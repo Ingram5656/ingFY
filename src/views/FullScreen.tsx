@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useBackdropBeat, useContrast } from "../lib/backdrop";
 import { fontStack } from "../lib/fonts";
 import { usePageLayers, useReducedMotion, useRetained, useDragReorder, useIdle, useSegThumb } from "../lib/motion";
@@ -13,23 +13,19 @@ const initialTune = preset("沉浸");
 const Lights3D = lazy(() => import("../components/Lights3D").then((m) => ({ default: m.Lights3D })));
 import { InkCover } from "../components/InkCover";
 import { FitText } from "../components/FitText";
-import { LyricScroller } from "../components/LyricScroller";
-import { SeekBar } from "../components/SeekBar";
 import { openSettingsPage } from "../lib/settingsPage";
-const SettingsPanel = lazy(() => import("../components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
+const SettingsPanel = lazy(() => import("../components/settings/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
 const SleepWindow = lazy(() => import("../components/SleepWindow").then((m) => ({ default: m.SleepWindow })));
 import { rainWord } from "../lib/rainWord";
-import { VinylView } from "../components/Vinyl";
 import { markDirection } from "../lib/vinyl";
-import { GearIcon, HeartIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon } from "../components/Icons";
-import { findLineIndex, lineProgress } from "../lib/lrc";
-import { mediaControl, useAlbumPalette, useLyrics, usePlayer, useSeekFailure } from "../lib/player";
-import { PlayheadProvider, usePlayhead, usePositionRef } from "../lib/playhead";
-import type { LyricLine } from "../lib/types";
+import { GearIcon } from "../components/Icons";
+import { findLineIndex } from "../lib/lrc";
+import { useAlbumPalette, useLyrics, usePlayer, useSeekFailure } from "../lib/player";
+import { PlayheadProvider, usePositionRef } from "../lib/playhead";
 import { applyShortcuts, shortcutsOf } from "../lib/shortcuts";
 import { useBackgroundVideo } from "../lib/bgvideo";
 import { DEFAULT_BASE, deepTone } from "../lib/palette";
-import { baseOf, lightOrderOf, lightPalette, loadBackgroundImage, loadSleepImage, lyricScale, thickScale, useApplySettings, useSettings } from "../lib/settings";
+import { baseOf, lightOrderOf, lightPalette, lyricScale, thickScale, useApplySettings, useSettings } from "../lib/settings";
 import { useSpotify } from "../lib/spotify";
 import { setLyricPref, useLyricPref } from "../lib/lyricPrefs";
 import { music } from "../lib/audio";
@@ -41,216 +37,16 @@ import { Presence } from "../components/Presence";
 import { LyricPicker } from "../components/LyricPicker";
 import { ShareSheet } from "../components/ShareSheet";
 import { Sheet } from "../components/Sheet";
-import type { UpdateInfo } from "../components/SettingsPanel";
+import type { UpdateInfo } from "../components/settings/SettingsPanel";
 import { t, tMsg, useLang } from "../lib/i18n";
+import { useBackgroundImage, useFullscreen, useReadyArt, useSleepImage, useStageScale } from "./fullscreen/hooks";
+import { Backdrops } from "./fullscreen/Backdrops";
+import { LiveLyrics, LiveVinyl, SleepLyric } from "./fullscreen/live";
+import { MoonIcon, RainIcon, SunIcon, WindowsIcon } from "./fullscreen/icons";
+import { KeyControls } from "./fullscreen/KeyControls";
+import { PlayerBar } from "./fullscreen/PlayerBar";
 
 const STYLE_LABEL: Record<LightStyle, string> = { ink: "墨晕", hist: "直方图", ring: "圆环", wave: "声波" };
-
-/** 设计稿尺寸。整个界面按这个尺寸排版，再等比缩放到窗口大小，各部分比例位置始终不变 */
-const STAGE_W = 1440;
-const STAGE_H = 900;
-
-function useStageScale() {
-  const calc = () => {
-    const scale=Math.min(innerWidth / STAGE_W, innerHeight / STAGE_H);
-    return {scale, portrait:innerHeight>innerWidth*.89, margin:(innerHeight/scale-STAGE_H)/2, gutter:(innerWidth/scale-STAGE_W)/2};
-  };
-  const [scale, setScale] = useState(calc);
-  useEffect(() => {
-    const onResize = () => setScale(calc());
-    window.addEventListener("resize", onResize);
-    const off = getCurrentWindow().onScaleChanged(onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      void off.then(stop => stop());
-    };
-  }, []);
-  return scale;
-}
-
-/** 全屏：无边框铺满整个屏幕。按 Esc 退出 */
-function useFullscreen() {
-  const [full, setFull] = useState(false);
-  const set = (v: boolean) => {
-    getCurrentWindow()
-      .setFullscreen(v)
-      .then(() => setFull(v))
-      .catch(() => {});
-  };
-  useEffect(() => {
-    const win = getCurrentWindow();
-    // 窗口大小变化时同步一下（比如被系统退出全屏）
-    const sync = () => win.isFullscreen().then(setFull).catch(() => {});
-    sync();
-    window.addEventListener("resize", sync);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") win.isFullscreen().then((f) => f && set(false));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("resize", sync);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, []);
-  return { full, toggle: () => set(!full) };
-}
-
-function useBackgroundImage() {
-  const [img, setImg] = useState<string | null>(loadBackgroundImage);
-  useEffect(() => {
-    const un = listen("bg-image-changed", () => setImg(loadBackgroundImage()));
-    return () => {
-      un.then((u) => u());
-    };
-  }, []);
-  return img;
-}
-
-/** 助眠模式窗外用的自定义图片；在设置里换了图就跟着更新 */
-function useSleepImage() {
-  const [img, setImg] = useState<string | null>(loadSleepImage);
-  useEffect(() => {
-    const un = listen("sleep-image-changed", () => setImg(loadSleepImage()));
-    return () => {
-      un.then((u) => u());
-    };
-  }, []);
-  return img;
-}
-
-/**
- * 视频背景：静音循环铺满。窗口藏起来、最小化，或者被墨晕的宣纸盖住时暂停，不在后台白白解码
- */
-function useReadyArt(src?:string) {
-  const [art,setArt]=useState(src);
-  useEffect(()=>{
-    if(!src){
-      const id=setTimeout(()=>setArt(undefined),1400);
-      return ()=>clearTimeout(id);
-    }
-    let live=true;
-    const image=new Image();
-    image.src=src;
-    void image.decode().then(()=>{if(live)setArt(src)},()=>{if(live)setArt(undefined)});
-    return ()=>{live=false};
-  },[src]);
-  return art;
-}
-
-type BackdropKind = "fluid"|"image"|"video"|"cover"|"gradient";
-type BackdropFrame={id:number;kind:BackdropKind;src?:string};
-
-// Keep the outgoing media until the replacement element can actually paint.
-// A pending decode is discarded when a newer request wins.
-function Backdrops({kind,src,paused}:{kind:BackdropKind;src?:string;paused:boolean}){
-  const [current,setCurrent]=useState<BackdropFrame>({id:0,kind:"fluid"});
-  const [pending,setPending]=useState<BackdropFrame|null>(null);
-  const [ready,setReady]=useState(false);
-  const serial=useRef(0);
-  const reduce=useReducedMotion();
-  useEffect(()=>{
-    const id=++serial.current;
-    setReady(false);
-    if(kind==="video" && !src){setPending(null);return;}
-    if(current.kind===kind && current.src===src){
-      setPending(null);
-      return;
-    }
-    const item={kind,src,id};
-    setPending(item);
-    if(src && kind!=="video"){
-      const image=new Image();
-      image.src=src;
-      void image.decode().then(()=>{if(serial.current===id)setReady(true)},()=>{if(serial.current===id)setPending(null)});
-    }else if(kind!=="video"){
-      const frame=requestAnimationFrame(()=>setReady(true));
-      return ()=>cancelAnimationFrame(frame);
-    }
-    return ()=>{serial.current++};
-  },[kind,src]);
-  useEffect(()=>{
-    if(!ready||!pending)return;
-    const id=setTimeout(()=>{
-      if(serial.current!==pending.id)return;
-      setCurrent(pending);setPending(null);setReady(false);
-    },reduce?0:1020);
-    return ()=>clearTimeout(id);
-  },[ready,pending,reduce]);
-  return <>{(pending?[current,pending]:[current]).map(item=>
-    <div key={item.id} className="backdrop-scene" style={{opacity:(item===pending?ready:!ready)?1:0}}>
-      {item.kind==="fluid" ? <>
-        <div className="fs-blob fs-blob--a" /><div className="fs-blob fs-blob--b" /><div className="fs-blob fs-blob--c" />
-      </>:item.kind==="video"&&item.src?
-        <BackgroundVideo src={item.src} paused={paused} onReady={()=>{if(item.id===serial.current)setReady(true)}} onError={()=>{if(item.id===serial.current)setPending(null)}}/>
-      :<div className={"fs-bg fs-bg--"+item.kind} style={item.src?{backgroundImage:"url("+item.src+")"}:undefined}/>}
-    </div>)}</>;
-}
-
-function BackgroundVideo({ src, paused,onReady,onError }: { src: string; paused: boolean;onReady:()=>void;onError:()=>void }) {
-  const ref = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    const v = ref.current;
-    if (!v) return;
-    const sync = () => {
-      if (paused || document.hidden) v.pause();
-      else void v.play().catch(() => {});
-    };
-    sync();
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, [paused, src]);
-  return <video ref={ref} onLoadedData={onReady} onError={onError} preload="auto" className="fs-bg fs-bg--video" src={src} muted loop playsInline autoPlay disablePictureInPicture aria-hidden="true" />;
-}
-
-// ---- 跟着播放进度走的三块：各自订阅进度，每帧只重绘它们自己 ----
-
-function LiveSeekBar({ duration }: { duration: number }) {
-  const { position, seek, setPreview } = usePlayhead();
-  return <SeekBar position={position} duration={duration} onPreview={setPreview} onSeek={seek} />;
-}
-
-function LiveLyrics(p: { spring: boolean; lines: LyricLine[]; offset: number; duration: number; showTranslation: boolean; showRomaji: boolean }) {
-  const { position, seek } = usePlayhead();
-  const at = position + p.offset;
-  const idx = findLineIndex(p.lines, at);
-  return (
-    <LyricScroller
-      spring={p.spring}
-      lines={p.lines}
-      index={idx}
-      progress={lineProgress(p.lines, idx, at, p.duration)}
-      // 点歌词跳转时扣掉偏移，跳到的位置正好是这句开始
-      onSeek={(t) => seek(Math.max(0, t - p.offset))}
-      showTranslation={p.showTranslation}
-      showRomaji={p.showRomaji}
-    />
-  );
-}
-
-/** 助眠模式里窗下方那一句歌词：只显示正在唱的这句，换句时淡入 */
-function SleepLyric({ lines, offset }: { lines: LyricLine[]; offset: number }) {
-  const { position } = usePlayhead();
-  const idx = findLineIndex(lines, position + offset);
-  const text = idx >= 0 ? lines[idx].text.trim() : "";
-  if (!text) return null;
-  return (
-    <p className="sleep-lyric" key={idx} aria-live="off">
-      {text}
-    </p>
-  );
-}
-
-type VinylProps = ComponentProps<typeof VinylView>;
-function LiveVinyl({
-  lines,
-  synced,
-  offset,
-  ...rest
-}: Omit<VinylProps, "position" | "lyricText" | "onPreview" | "onSeek"> & { lines: LyricLine[]; synced: boolean; offset: number }) {
-  const { position, seek, setPreview } = usePlayhead();
-  const idx = synced ? findLineIndex(lines, position + offset) : -1;
-  return <VinylView {...rest} position={position} lyricText={idx >= 0 ? lines[idx].text : rest.now?.title ?? ""} onPreview={setPreview} onSeek={seek} />;
-}
 
 export default function FullScreen() {
   const player = usePlayer();
@@ -883,60 +679,16 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
         />
         </Presence></Suspense>
 
-        <footer className="fs-bar glass">
-          <div className="controls">
-            <button
-              className="ibtn"
-              aria-label={t("上一首")}
-              onClick={() => {
-                markDirection(-1);
-                mediaControl("previous");
-              }}
-            >
-              <PrevIcon />
-            </button>
-            <button className="play" aria-label={now?.playing ? t("暂停") : t("播放")} onClick={() => mediaControl("toggle")}>
-              {now?.playing ? <PauseIcon size={26} /> : <PlayIcon size={26} />}
-            </button>
-            <button
-              className="ibtn"
-              aria-label={t("下一首")}
-              onClick={() => {
-                markDirection(1);
-                mediaControl("next");
-              }}
-            >
-              <NextIcon />
-            </button>
-          </div>
-          <LiveSeekBar duration={now?.durationMs ?? 0} />
-          {/* 不是在 Spotify 播放时收藏用不了，就不显示（没连接时点它去连接） */}
-          {!heartDisabled && (
-            <button
-              className={`ibtn heart${spotify.liked ? " is-liked" : ""}`}
-              aria-label={!spotify.account.loggedIn ? t("连接 Spotify 后可收藏") : spotify.liked ? t("从 Spotify 收藏中移除") : t("收藏到 Spotify")}
-              aria-pressed={!!spotify.liked}
-              onClick={onHeart}
-            >
-              <HeartIcon filled={!!spotify.liked} />
-            </button>
-          )}
-          <button
-            className={`ibtn list-btn${listOpen ? " is-on" : ""}`}
-            aria-label={listOpen ? t("关闭播放列表") : t("播放列表")}
-            title={t("播放列表")}
-            aria-pressed={listOpen}
-            aria-expanded={listOpen}
-            onClick={() => setListOpen((v) => !v)}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 6h11M4 11h11M4 16h7" />
-              <path d="M18 9v8.5" />
-              <circle cx="16" cy="17.5" r="2" />
-              <path d="M18 9l3-1" />
-            </svg>
-          </button>
-        </footer>
+        <PlayerBar
+          playing={!!now?.playing}
+          duration={now?.durationMs ?? 0}
+          showHeart={!heartDisabled}
+          liked={!!spotify.liked}
+          loggedIn={spotify.account.loggedIn}
+          onHeart={onHeart}
+          listOpen={listOpen}
+          onToggleList={() => setListOpen((v) => !v)}
+        />
 
         <KeyControls
           enabled={!settingsOpen && !pickerOpen && !shareOpen && !sleepAsk}
@@ -1030,79 +782,4 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
       </div>
     </div>
   );
-}
-
-function MoonIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M20.5 14.6A8.6 8.6 0 0 1 9.4 3.5a.7.7 0 0 0-.9-.9 9.9 9.9 0 1 0 12.9 12.9.7.7 0 0 0-.9-.9z" />
-    </svg>
-  );
-}
-
-function SunIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3.8" />
-      <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M5.6 18.4l1.6-1.6M16.8 7.2l1.6-1.6" />
-    </svg>
-  );
-}
-
-function RainIcon() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M7 15.5a4.2 4.2 0 0 1 .4-8.4 5.4 5.4 0 0 1 10.3 1.5 3.5 3.5 0 0 1-.4 6.9" />
-      <path d="M8.5 18.5l-1 2.2M12.5 17.5l-1.2 3.2M16.5 18.5l-1 2.2" />
-    </svg>
-  );
-}
-
-function WindowsIcon() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="4" width="13" height="10" rx="2.5" />
-      <rect x="11" y="10" width="10" height="10" rx="2.5" fill="currentColor" fillOpacity="0.18" />
-    </svg>
-  );
-}
-
-/**
- * 主窗口的键盘操作：空格播放 / 暂停，← → 快退快进 5 秒，↑ ↓ 跳到上一句 / 下一句歌词，F11 全屏。
- * 输入框里、或者焦点在按钮滑块上时交给它们自己处理。开着设置、换歌词、分享这些面板时不管。
- */
-function KeyControls(p: { enabled: boolean; lines: LyricLine[] | null; offset: number; duration: number; onFullscreen: () => void }) {
-  const playhead = usePlayhead();
-  const latest = useRef({ ...p, playhead });
-  latest.current = { ...p, playhead };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const { enabled, lines, offset, duration, onFullscreen, playhead: ph } = latest.current;
-      if (e.key === "F11") {
-        e.preventDefault();
-        onFullscreen();
-        return;
-      }
-      if (!enabled || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.repeat && e.key === " ") return;
-      const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select, [contenteditable='true'], [role='slider'], [role='dialog']")) return;
-      if (e.key === " ") {
-        if (el.closest("button, [role='button'], [role='switch'], [role='radio']")) return;
-        e.preventDefault();
-        mediaControl("toggle");
-      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-        if (duration <= 0 || el.closest("[role='radiogroup']")) return;
-        e.preventDefault();
-        ph.seek(Math.max(0, Math.min(duration, ph.position + (e.key === "ArrowRight" ? 5000 : -5000))));
-      } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && lines?.length) {
-        e.preventDefault();
-        const idx = findLineIndex(lines, ph.position + offset);
-        const next = Math.max(0, Math.min(lines.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)));
-        ph.seek(Math.max(0, lines[next].time - offset));
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-  return null;
 }
