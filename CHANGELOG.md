@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [4.2.0] - 2026-12-17
 
 ### 新增
 - **QQ 音乐歌词**：多了一个歌词源。在 QQ 音乐里放歌时先用 QQ 音乐自己的歌词（和它的时间轴最对得上），其他播放器还是先找网易云，再找 QQ 音乐，最后 LRCLIB。QQ 音乐只取逐行歌词和翻译。

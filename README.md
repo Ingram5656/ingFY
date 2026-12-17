@@ -274,8 +274,8 @@ taskkill /IM ingfy.exe /F
 3. 提交、推送，然后推一个标签：
 
    ```
-   git tag v4.1.1
-   git push origin v4.1.1
+   git tag v4.2.0
+   git push origin v4.2.0
    ```
 
 4. 十几分钟后 Releases 页面里会多一个草稿，附件里有安装包、`.sig` 签名文件和 `latest.json`。检查一遍，点 **Publish release**。
