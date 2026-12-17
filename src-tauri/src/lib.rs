@@ -6,6 +6,7 @@ mod ingclock;
 mod lyrics;
 mod lyric_request;
 mod media;
+mod players;
 mod spotify;
 #[cfg(windows)]
 mod smtc;
@@ -109,10 +110,12 @@ async fn fetch_lyrics(
     artist: String,
     album: String,
     duration_ms: i64,
+    source_app: Option<String>,
 ) -> Result<Option<lyrics::LyricsResult>, String> {
     let key = lyric_request::Key::Track(title.clone(), artist.clone(), album.clone(), duration_ms);
+    let player = players::identify(source_app.as_deref().unwrap_or(""));
     state.lyrics.get(key, || async {
-        lyrics::fetch(&title, &artist, &album, duration_ms).await.map_err(|e| e.to_string())
+        lyrics::fetch(&title, &artist, &album, duration_ms, player).await.map_err(|e| e.to_string())
     }).await
 }
 
@@ -262,6 +265,7 @@ pub fn run() {
             spotify_cmd::spotify_client_set,
             maintenance::open_url,
             tray::set_language,
+            players::netease_hint,
             ingclock::ingclock_status,
             ingclock::ingclock_command
         ])

@@ -1,10 +1,14 @@
-//! 歌词源：网易云音乐优先（有逐字歌词和翻译），找不到再用 LRCLIB。
+//! 歌词源：网易云音乐、QQ 音乐、LRCLIB，按正在用的播放器排先后。
+//! - 在 QQ 音乐里放歌：先找 QQ 音乐（和它自己的时间轴最对得上），再找网易云、LRCLIB
+//! - 其他播放器：先找网易云（有逐字歌词和翻译），再找 QQ 音乐、LRCLIB
 //!
 //! 网易云没有公开的官方接口，这里用的是网页版自己调用的两个接口：
 //! - `/api/cloudsearch/pc`：搜歌，海外 IP 也返回明文结果
 //! - `/api/song/lyric/v1`：按歌曲 id 取歌词，含 lrc（逐行）、yrc（逐字）、tlyric（翻译）、romalrc（罗马音）
-//! 接口如果哪天变了，这里失败会自动退回 LRCLIB，不影响使用。
+//! QQ 音乐同样是网页版的接口（见下面的 qq 模块），只取逐行歌词和翻译。
+//! 接口如果哪天变了，这里失败会自动换下一个歌词源，不影响使用。
 
+use crate::players::Player;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -58,29 +62,34 @@ pub async fn fetch(
     artist: &str,
     album: &str,
     duration_ms: i64,
+    player: Player,
 ) -> Result<Option<LyricsResult>, reqwest::Error> {
     let search_title = clean_title(title);
+    let order: [&str; 2] = if player == Player::QQMusic { ["qq", "netease"] } else { ["netease", "qq"] };
 
-    // 1. 网易云：有逐字或逐行歌词就直接用
-    let ne = match netease::fetch(title, artist, duration_ms).await {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("[lyrics] 网易云失败，改用 LRCLIB：{e}");
-            None
+    // 1. 网易云和 QQ 音乐（按播放器排先后）：有逐字或逐行歌词就直接用；
+    //    只有纯文本（或标了纯音乐）的先记着，后面都没有同步歌词时再用它
+    let mut fallback: Option<LyricsResult> = None;
+    for source in order {
+        let got = match source {
+            "qq" => qq::fetch(title, artist, duration_ms).await,
+            _ => netease::fetch(title, artist, duration_ms).await,
+        };
+        match got {
+            Ok(Some(r)) if r.has_synced() => return Ok(Some(r)),
+            Ok(r) => fallback = fallback.or(r),
+            Err(e) => eprintln!("[lyrics] {source} 失败，换下一个：{e}"),
         }
-    };
-    if ne.as_ref().map_or(false, |r| r.has_synced()) {
-        return Ok(ne);
     }
 
-    // 2. LRCLIB；网易云只有纯文本（或标了纯音乐）时，LRCLIB 有同步歌词就优先用 LRCLIB
+    // 2. LRCLIB；前面只有纯文本时，LRCLIB 有同步歌词就优先用 LRCLIB
     let lr = lrclib(if is_live(title) { title } else { &search_title }, artist, album, duration_ms).await;
     match lr {
         Ok(Some(r)) if r.has_synced() => Ok(Some(r)),
-        Ok(r) => Ok(ne.or(r)),
+        Ok(r) => Ok(fallback.or(r)),
         Err(e) => {
-            if ne.is_some() {
-                Ok(ne)
+            if fallback.is_some() {
+                Ok(fallback)
             } else {
                 Err(e)
             }
@@ -94,7 +103,7 @@ pub async fn fetch(
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricOption {
-    /// "netease" / "lrclib"
+    /// "netease" / "qq" / "lrclib"
     pub source: String,
     pub id: String,
     pub name: String,
@@ -110,7 +119,7 @@ pub struct LyricOption {
 #[serde(rename_all = "camelCase")]
 pub struct OptionsReport {
     pub options: Vec<LyricOption>,
-    /// 请求失败（断网、超时、对方返回错误）的歌词源："netease" / "lrclib"。
+    /// 请求失败（断网、超时、对方返回错误）的歌词源："netease" / "qq" / "lrclib"。
     /// 和"搜到了但没有结果"分开，界面才能告诉用户是连不上，而不是歌词库里没有
     pub failed: Vec<String>,
 }
@@ -123,6 +132,13 @@ pub async fn options(title: &str, artist: &str, duration_ms: i64) -> OptionsRepo
         Err(e) => {
             eprintln!("[lyrics] 网易云候选失败：{e}");
             report.failed.push("netease".into());
+        }
+    }
+    match qq::options(&title, artist, duration_ms).await {
+        Ok(v) => report.options.extend(v),
+        Err(e) => {
+            eprintln!("[lyrics] QQ 音乐候选失败：{e}");
+            report.failed.push("qq".into());
         }
     }
     match lrclib_options(&title, artist).await {
@@ -138,6 +154,7 @@ pub async fn options(title: &str, artist: &str, duration_ms: i64) -> OptionsRepo
 /// 按用户选定的候选取歌词
 pub async fn fetch_by(source: &str, id: &str) -> Result<Option<LyricsResult>, reqwest::Error> {
     match source {
+        "qq" => qq::fetch_by_mid(id).await,
         "netease" => match id.parse::<i64>() {
             Ok(n) => netease::fetch_by_id(n).await,
             Err(_) => Ok(None),
@@ -255,6 +272,225 @@ async fn lrclib(title: &str, artist: &str, album: &str, duration_ms: i64) -> Res
     Ok(best.map(Into::into))
 }
 
+// ---------------------------------------------------------------- QQ 音乐
+
+/// QQ 音乐网页版的两个接口：
+/// - `c.y.qq.com/soso/fcgi-bin/client_search_cp`：搜歌
+/// - `c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg`：按歌曲 mid 取歌词，lyric（逐行）和 trans（翻译）都是 base64
+///
+/// 打分沿用网易云那一套：先把 QQ 的搜索结果换成网易云的字段写法（id、name、ar、dt），再交给 netease::score。
+mod qq {
+    use super::*;
+    use base64::Engine;
+
+    const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+    fn client() -> Result<reqwest::Client, reqwest::Error> {
+        reqwest::Client::builder().user_agent(UA).timeout(Duration::from_secs(8)).build()
+    }
+
+    /// 一首搜索结果：mid 是取歌词用的，shaped 是换成网易云写法的（给 netease::score 打分）
+    struct Song {
+        mid: String,
+        shaped: Value,
+    }
+
+    fn songs_of(v: &Value) -> Vec<Song> {
+        let list = v.pointer("/data/song/list").and_then(|l| l.as_array()).cloned().unwrap_or_default();
+        list.iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let mid = s.get("mid").or_else(|| s.get("songmid"))?.as_str()?.to_string();
+                let name = s.get("name").or_else(|| s.get("songname")).or_else(|| s.get("title"))?.as_str()?.to_string();
+                let singers: Vec<Value> = s
+                    .get("singer")
+                    .and_then(|a| a.as_array())
+                    .map(|xs| xs.iter().filter_map(|x| x.get("name")?.as_str()).map(|n| serde_json::json!({ "name": n })).collect())
+                    .unwrap_or_default();
+                let seconds = s.get("interval").and_then(|d| d.as_i64()).unwrap_or(0);
+                let mut shaped = serde_json::json!({ "id": i as i64, "name": name, "ar": singers });
+                if seconds > 0 {
+                    shaped["dt"] = (seconds * 1000).into();
+                }
+                Some(Song { mid, shaped })
+            })
+            .collect()
+    }
+
+    /// 有的情况下会包一层 callback(...)，去掉它只留 JSON
+    fn json_of(text: &str) -> Option<Value> {
+        let a = text.find('{')?;
+        let b = text.rfind('}')?;
+        serde_json::from_str(text.get(a..=b)?).ok()
+    }
+
+    async fn search(client: &reqwest::Client, q: &str, strict: bool) -> Result<Vec<Song>, reqwest::Error> {
+        let resp = client
+            .get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp")
+            .header("Referer", "https://y.qq.com/")
+            .query(&[("w", q), ("format", "json"), ("p", "1"), ("n", "20"), ("new_json", "1"), ("cr", "1")])
+            .send()
+            .await?;
+        let resp = if strict { resp.error_for_status()? } else if !resp.status().is_success() { return Ok(vec![]) } else { resp };
+        let text = resp.text().await?;
+        Ok(json_of(&text).map(|v| songs_of(&v)).unwrap_or_default())
+    }
+
+    fn decode(v: &Value, key: &str) -> Option<String> {
+        let raw = v.get(key)?.as_str()?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw.trim()).ok()?;
+        non_empty(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    fn has_time_tags(s: &str) -> bool {
+        s.lines().any(|l| {
+            let b = l.as_bytes();
+            b.len() > 3 && b[0] == b'[' && b[1].is_ascii_digit()
+        })
+    }
+
+    /// 歌词里一行文字都没有（只有时间和 // 这种占位）的翻译不算
+    fn has_text(s: &str) -> bool {
+        s.lines().any(|l| {
+            let text = l.rsplit(']').next().unwrap_or("").trim();
+            !text.is_empty() && text != "//"
+        })
+    }
+
+    pub(super) fn parse(v: &Value) -> Option<LyricsResult> {
+        let lyric = decode(v, "lyric");
+        let translation = decode(v, "trans").filter(|t| has_time_tags(t) && has_text(t));
+        let instrumental = lyric.as_deref().is_some_and(|l| l.contains("此歌曲为没有填词的纯音乐"));
+        let (synced, plain) = match lyric {
+            Some(_) if instrumental => (None, None),
+            Some(l) if has_time_tags(&l) && has_text(&l) => (Some(l), None),
+            Some(l) if has_text(&l) => (None, Some(l)),
+            _ => (None, None),
+        };
+        let r = LyricsResult { synced, plain, yrc: None, translation, romaji: None, instrumental, source: "QQ 音乐".into() };
+        r.has_any().then_some(r)
+    }
+
+    async fn lyric(client: &reqwest::Client, mid: &str) -> Result<Option<LyricsResult>, reqwest::Error> {
+        let resp = client
+            .get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+            .header("Referer", "https://y.qq.com/portal/player.html")
+            .query(&[("songmid", mid), ("format", "json"), ("g_tk", "5381")])
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let text = resp.text().await?;
+        Ok(json_of(&text).and_then(|v| parse(&v)))
+    }
+
+    pub async fn fetch(title: &str, artist: &str, duration_ms: i64) -> Result<Option<LyricsResult>, reqwest::Error> {
+        let client = client()?;
+        let artists = netease::split_artists(artist);
+        let first_artist = artists.first().cloned().unwrap_or_default();
+        let query_title = clean_title(title);
+        let mut queries = vec![format!("{query_title} {first_artist}").trim().to_string()];
+        if !first_artist.is_empty() {
+            queries.push(query_title);
+        }
+        let mut tried: Vec<String> = Vec::new();
+        for q in queries {
+            let songs = search(&client, &q, false).await?;
+            let mut cands: Vec<(f64, &Song)> = songs
+                .iter()
+                .filter(|s| !tried.contains(&s.mid))
+                .filter_map(|s| netease::score(&s.shaped, title, &artists, duration_ms).map(|c| (c.score, s)))
+                .collect();
+            cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            for (_, s) in cands.into_iter().take(2) {
+                tried.push(s.mid.clone());
+                if let Some(r) = lyric(&client, &s.mid).await? {
+                    return Ok(Some(r));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn fetch_by_mid(mid: &str) -> Result<Option<LyricsResult>, reqwest::Error> {
+        lyric(&client()?, mid).await
+    }
+
+    pub async fn options(title: &str, artist: &str, duration_ms: i64) -> Result<Vec<LyricOption>, reqwest::Error> {
+        let client = client()?;
+        let artists = netease::split_artists(artist);
+        let first = artists.first().cloned().unwrap_or_default();
+        let songs = search(&client, format!("{title} {first}").trim(), true).await?;
+        let mut scored: Vec<(f64, LyricOption)> = songs
+            .iter()
+            .map(|s| {
+                let sc = netease::score(&s.shaped, title, &artists, duration_ms).map_or(0.0, |c| c.score);
+                let artists = s
+                    .shaped
+                    .get("ar")
+                    .and_then(|a| a.as_array())
+                    .map(|xs| xs.iter().filter_map(|x| x.get("name")?.as_str()).collect::<Vec<_>>().join(" / "))
+                    .unwrap_or_default();
+                (
+                    sc,
+                    LyricOption {
+                        source: "qq".into(),
+                        id: s.mid.clone(),
+                        name: s.shaped.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string(),
+                        artists,
+                        duration_ms: s.shaped.get("dt").and_then(|d| d.as_i64()).unwrap_or(0),
+                        synced: None,
+                    },
+                )
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(scored.into_iter().take(10).map(|(_, o)| o).collect())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        fn b64(s: &str) -> String {
+            base64::engine::general_purpose::STANDARD.encode(s)
+        }
+
+        #[test]
+        fn reads_search_results_in_both_shapes() {
+            let new = json!({"data":{"song":{"list":[{"mid":"001","name":"晴天","singer":[{"name":"周杰伦"}],"interval":269}]}}});
+            let old = json!({"data":{"song":{"list":[{"songmid":"002","songname":"晴天","singer":[{"name":"周杰伦"}],"interval":269}]}}});
+            for (v, mid) in [(new, "001"), (old, "002")] {
+                let songs = songs_of(&v);
+                assert_eq!(songs.len(), 1);
+                assert_eq!(songs[0].mid, mid);
+                assert_eq!(songs[0].shaped["dt"], 269_000);
+                let artists = netease::split_artists("周杰伦");
+                assert!(netease::score(&songs[0].shaped, "晴天", &artists, 269_533).is_some());
+            }
+        }
+
+        #[test]
+        fn decodes_lyrics_and_translation() {
+            let v = json!({"retcode":0,"lyric": b64("[ti:晴天]\n[00:01.00]故事的小黄花\n[00:05.00]从出生那年就飘着"), "trans": b64("[00:01.00]//\n")});
+            let r = parse(&v).unwrap();
+            assert!(r.synced.unwrap().contains("故事的小黄花"));
+            assert!(r.translation.is_none(), "只有 // 的翻译不算");
+            assert_eq!(r.source, "QQ 音乐");
+        }
+
+        #[test]
+        fn instrumental_and_empty() {
+            let v = json!({"lyric": b64("[00:00.00]此歌曲为没有填词的纯音乐，请您欣赏")});
+            assert!(parse(&v).unwrap().instrumental);
+            assert!(parse(&json!({"lyric": ""})).is_none());
+            assert!(json_of("MusicJsonCallback({\"code\":0})").is_some());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 网易云
 
 mod netease {
@@ -262,9 +498,9 @@ mod netease {
 
     const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
-    struct Candidate {
-        id: i64,
-        score: f64,
+    pub(super) struct Candidate {
+        pub id: i64,
+        pub score: f64,
     }
 
     pub async fn fetch(title: &str, artist: &str, duration_ms: i64) -> Result<Option<LyricsResult>, reqwest::Error> {
@@ -427,7 +663,7 @@ mod netease {
     }
 
     /// 给一首搜索结果打分；明显不是这首歌的返回 None
-    fn score(song: &Value, title: &str, artists: &[String], duration_ms: i64) -> Option<Candidate> {
+    pub(super) fn score(song: &Value, title: &str, artists: &[String], duration_ms: i64) -> Option<Candidate> {
         let id = song.get("id")?.as_i64()?;
         let name = song.get("name")?.as_str()?.to_string();
 
@@ -522,7 +758,7 @@ mod netease {
     }
 
     /// Spotify 的歌手字段可能是 "A, B" / "A & B" / "A feat. B"
-    fn split_artists(s: &str) -> Vec<String> {
+    pub(super) fn split_artists(s: &str) -> Vec<String> {
         let mut out = vec![s.to_string()];
         for sep in [",", "，", "、", "&", ";", "/", " feat. ", " feat ", " ft. ", " x ", " X "] {
             out = out.iter().flat_map(|p| p.split(sep).map(str::to_string).collect::<Vec<_>>()).collect();

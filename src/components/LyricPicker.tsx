@@ -6,7 +6,7 @@ import { Sheet } from "./Sheet";
 import { t } from "../lib/i18n";
 
 interface LyricOption {
-  source: "netease" | "lrclib";
+  source: "netease" | "qq" | "lrclib";
   id: string;
   name: string;
   artists: string;
@@ -28,9 +28,9 @@ interface Props {
   onClose: () => void;
 }
 
-const SOURCE_NAME: Record<string, string> = { netease: t("网易云"), lrclib: "LRCLIB" };
+const SOURCE_NAME: Record<string, string> = { netease: t("网易云"), qq: t("QQ 音乐"), lrclib: "LRCLIB" };
 
-/** 换一个歌词：列出网易云和 LRCLIB 的候选，选中后这首歌以后都用它 */
+/** 换一个歌词：列出网易云、QQ 音乐和 LRCLIB 的候选，选中后这首歌以后都用它 */
 export function LyricPicker({ now, current, onPick, onClose }: Props) {
   const [result, setResult] = useState<OptionsReport | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -51,7 +51,7 @@ export function LyricPicker({ now, current, onPick, onClose }: Props) {
     invoke<OptionsReport>("lyrics_options", { title: query.title, artist: query.artist, durationMs: now.durationMs })
       .then((r) => alive && setResult(r))
       // 整个请求都出错：当作两边都没连上，而不是"没找到"
-      .catch(() => alive && setResult({ options: [], failed: ["netease", "lrclib"] }));
+      .catch(() => alive && setResult({ options: [], failed: ["netease", "qq", "lrclib"] }));
     return () => {
       alive = false;
     };
@@ -59,7 +59,8 @@ export function LyricPicker({ now, current, onPick, onClose }: Props) {
 
   const list = result?.options ?? null;
   const failed = result?.failed ?? [];
-  const allFailed = failed.length >= 2;
+  const allFailed = failed.length >= 3;
+  const failedNames = failed.map((f) => t(SOURCE_NAME[f] ?? f)).join(t("、"));
   const retry = (
     <button type="button" className="picker-retry" onClick={() => setAttempt((n) => n + 1)}>
       {t("重试")}
@@ -92,7 +93,7 @@ export function LyricPicker({ now, current, onPick, onClose }: Props) {
           <button className={`nl-row${auto ? " is-on" : ""}`} onClick={() => onPick(null)} aria-current={auto || undefined}>
             <span className="nl-text">
               <span className="nl-name">{t("自动匹配")}</span>
-              <span className="nl-artist">{t("网易云优先，找不到再用 LRCLIB")}</span>
+              <span className="nl-artist">{t("先找网易云和 QQ 音乐，找不到再用 LRCLIB")}</span>
             </span>
             {auto && <Check />}
           </button>
@@ -104,11 +105,11 @@ export function LyricPicker({ now, current, onPick, onClose }: Props) {
             {retry}
           </li>
         )}
-        {list !== null && failed.length === 1 && (
+        {list !== null && failed.length > 0 && !allFailed && (
           <li className="nl-hint picker-partial">
             {list.length > 0
-              ? t("{name}暂时连不上，下面只有另一边的结果", { name: t(SOURCE_NAME[failed[0]] ?? failed[0]) })
-              : t("{name}暂时连不上，另一边也没找到", { name: t(SOURCE_NAME[failed[0]] ?? failed[0]) })}
+              ? t("{name}暂时连不上，下面是其他歌词库的结果", { name: failedNames })
+              : t("{name}暂时连不上，其他歌词库也没找到", { name: failedNames })}
             {retry}
           </li>
         )}

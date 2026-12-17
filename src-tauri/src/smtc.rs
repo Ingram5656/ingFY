@@ -29,6 +29,15 @@ pub fn manager() -> Result<Manager> {
     Manager::RequestAsync()?.get()
 }
 
+/// 现在所有接入了系统媒体控件的应用（应用 ID），不只是当前那一个
+pub fn session_apps() -> Vec<String> {
+    let Ok(sessions) = manager().and_then(|m| m.GetSessions()) else { return vec![] };
+    let n = sessions.Size().unwrap_or(0);
+    (0..n)
+        .filter_map(|i| sessions.GetAt(i).ok()?.SourceAppUserModelId().ok().map(|s| s.to_string()))
+        .collect()
+}
+
 pub fn current_session(manager: &Manager) -> Option<Session> {
     manager.GetCurrentSession().ok()
 }

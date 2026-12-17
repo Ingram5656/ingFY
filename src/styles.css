@@ -423,6 +423,11 @@ html.calm .light, html.calm .dl-glow span { animation-name: breathe !important; 
 .toast { position: absolute; z-index: 3; left: 50%; bottom: 152px; translate: -50% 0; padding: 12px 22px; border-radius: 999px;
   font-size: 15px; white-space: nowrap; animation: toast-in 0.3s ease; }
 .toast--error { border-color: rgba(255,140,140,0.6); }
+.toast--action { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 22px; }
+.toast-btn { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 999px; background: rgba(255,255,255,0.16); color: #fff;
+  font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.toast-btn:first-of-type { background: #fff; color: var(--ink); }
+.toast-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 @keyframes toast-in { from { opacity: 0; translate: -50% 12px; scale: 0.94; filter: blur(4px); } to { opacity: 1; translate: -50% 0; scale: 1; filter: none; } }
 .toast { animation: toast-in 0.4s var(--ease-apple, ease) both; }
 
@@ -858,9 +863,10 @@ span.nl-cover { position: relative; overflow: hidden; display: block; }
 .picker-retry { display: block; margin: 10px auto 0; padding: 6px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.28);
   background: rgba(255,255,255,0.1); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .picker-retry:hover { background: rgba(255,255,255,0.18); }
-.picker-src { flex: none; min-width: 52px; height: 22px; padding: 0 8px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 999px;
+.picker-src { flex: none; min-width: 64px; height: 22px; padding: 0 8px; box-sizing: border-box; display: inline-grid; place-items: center; border-radius: 999px;
   font-size: 11.5px; font-weight: 700; background: rgba(255,255,255,0.14); color: rgba(255,255,255,0.85); }
 .picker-src--netease { background: rgba(236,65,65,0.28); }
+.picker-src--qq { background: rgba(49,194,124,0.28); }
 .picker-diff { margin-left: 6px; font-size: 11px; color: rgba(255,255,255,0.45); }
 .picker-check { flex: none; color: var(--lyric-sung, #fff); }
 
