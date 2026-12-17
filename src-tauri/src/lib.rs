@@ -1,6 +1,7 @@
 mod audio;
 mod credentials;
 mod diagnostics;
+mod ing_link;
 mod ingclock;
 mod lyrics;
 mod lyric_request;
