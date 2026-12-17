@@ -44,6 +44,8 @@ import { Backdrops } from "./fullscreen/Backdrops";
 import { LiveLyrics, LiveVinyl, SleepLyric } from "./fullscreen/live";
 import { MoonIcon, RainIcon, SunIcon, WindowsIcon } from "./fullscreen/icons";
 import { KeyControls } from "./fullscreen/KeyControls";
+import { NETEASE_HELP, useNeteaseHint } from "./fullscreen/neteaseHint";
+import { playerOf } from "../lib/players";
 import { PlayerBar } from "./fullscreen/PlayerBar";
 
 const STYLE_LABEL: Record<LightStyle, string> = { ink: "墨晕", hist: "直方图", ring: "圆环", wave: "声波" };
@@ -202,7 +204,10 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
   // 没连接 Spotify 时点爱心，直接打开设置去连接
   const onHeart = () =>
     spotify.account.loggedIn && !spotify.account.needsReauth ? spotify.toggleLike() : setSettingsOpen(true);
-  const heartDisabled = spotify.account.loggedIn && !spotify.account.needsReauth && spotify.liked === null;
+  // 不是在 Spotify 里放歌（QQ 音乐、网易云……）时，收藏和播放列表用不上，就不显示
+  const otherPlayer = !!now && playerOf(now.sourceApp) !== "spotify";
+  const heartDisabled = otherPlayer || (spotify.account.loggedIn && !spotify.account.needsReauth && spotify.liked === null);
+  const neteaseHint = useNeteaseHint(!now || playerOf(now.sourceApp) !== "netease");
 
   // 曲库和专辑只在登录 Spotify 后出现（登录过期也留着，里面会提示重新连接）
   const libraryAvailable = spotify.account.loggedIn;
@@ -593,6 +598,15 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           )}
         </Presence>
 
+        {/* 网易云电脑版开着但读不到：提示装插件 */}
+        <Presence show={neteaseHint.show && !seekFailure && !spotify.message}>
+          <div className="toast glass toast--action" role="status">
+            <span>{t("网易云音乐电脑版要装 InfLink-rs 插件，ingfy 才读得到正在放的歌")}</span>
+            <button className="toast-btn" onClick={() => void invoke("open_url", { url: NETEASE_HELP })}>{t("怎么装")}</button>
+            <button className="toast-btn" onClick={neteaseHint.dismiss}>{t("知道了")}</button>
+          </div>
+        </Presence>
+
         {/* 第一次打开时指一下小窗口按钮在哪 */}
         <Presence show={tipWindows && !winOpen}>
           <div className="tip-bubble glass glass--thick" role="note">
@@ -687,6 +701,7 @@ function FullScreenBody({ now, artwork, desktopLocked }: ReturnType<typeof usePl
           loggedIn={spotify.account.loggedIn}
           onHeart={onHeart}
           listOpen={listOpen}
+          showList={!otherPlayer}
           onToggleList={() => setListOpen((v) => !v)}
         />
 

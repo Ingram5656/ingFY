@@ -14,6 +14,8 @@ export function PlayerBar(p: {
   loggedIn: boolean;
   onHeart: () => void;
   listOpen: boolean;
+  /** 不是在 Spotify 里放歌时播放列表用不上，就不显示 */
+  showList: boolean;
   onToggleList: () => void;
 }) {
   return (
@@ -55,21 +57,23 @@ export function PlayerBar(p: {
         <HeartIcon filled={p.liked} />
       </button>
     )}
-    <button
-      className={`ibtn list-btn${p.listOpen ? " is-on" : ""}`}
-      aria-label={p.listOpen ? t("关闭播放列表") : t("播放列表")}
-      title={t("播放列表")}
-      aria-pressed={p.listOpen}
-      aria-expanded={p.listOpen}
-      onClick={p.onToggleList}
-    >
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M4 6h11M4 11h11M4 16h7" />
-        <path d="M18 9v8.5" />
-        <circle cx="16" cy="17.5" r="2" />
-        <path d="M18 9l3-1" />
-      </svg>
-    </button>
+    {p.showList && (
+      <button
+        className={`ibtn list-btn${p.listOpen ? " is-on" : ""}`}
+        aria-label={p.listOpen ? t("关闭播放列表") : t("播放列表")}
+        title={t("播放列表")}
+        aria-pressed={p.listOpen}
+        aria-expanded={p.listOpen}
+        onClick={p.onToggleList}
+      >
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 6h11M4 11h11M4 16h7" />
+          <path d="M18 9v8.5" />
+          <circle cx="16" cy="17.5" r="2" />
+          <path d="M18 9l3-1" />
+        </svg>
+      </button>
+    )}
   </footer>
   );
 }

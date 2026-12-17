@@ -131,6 +131,7 @@ export function useLyrics(now: NowPlaying | null, choice?: { source?: string; id
           artist: now.artist,
           album: now.album,
           durationMs: now.durationMs,
+          sourceApp: now.sourceApp,
         });
     request
       .then((r) => {
