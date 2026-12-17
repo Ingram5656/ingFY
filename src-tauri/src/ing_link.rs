@@ -70,15 +70,17 @@ pub fn send_command(to: &str, mut command: serde_json::Value) -> Result<(), Stri
 mod tests {
     use super::*;
 
-    fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ing-link-test-{}-{}", std::process::id(), now_ms()));
+    // 每个测试用自己的文件夹。测试是并行跑的，只按时间起名会撞到同一个文件夹，
+    // 一个测试删文件夹时另一个还在写，Windows 上就会报"拒绝访问"
+    fn temp(test: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ing-link-test-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
     #[test]
     fn fresh_status_is_read_and_stale_is_ignored() {
-        let d = temp();
+        let d = temp("fresh_status_is_read_and_stale_is_ignored");
         write_in(&d, "ingclock.json", r#"{"updatedAt":1000,"phase":"focus"}"#).unwrap();
         assert_eq!(read_fresh_in(&d, "ingclock", 1000 + FRESH_MS - 1).unwrap()["phase"], "focus");
         assert!(read_fresh_in(&d, "ingclock", 1000 + FRESH_MS).is_none());
@@ -88,7 +90,7 @@ mod tests {
 
     #[test]
     fn broken_or_unstamped_status_counts_as_absent() {
-        let d = temp();
+        let d = temp("broken_or_unstamped_status_counts_as_absent");
         write_in(&d, "a.json", "{not json").unwrap();
         write_in(&d, "b.json", r#"{"phase":"focus"}"#).unwrap();
         assert!(read_fresh_in(&d, "a", 0).is_none());
@@ -98,7 +100,7 @@ mod tests {
 
     #[test]
     fn write_leaves_no_temp_file() {
-        let d = temp();
+        let d = temp("write_leaves_no_temp_file");
         write_in(&d, "x.json", "{}").unwrap();
         assert!(d.join("x.json").exists());
         assert!(!d.join("x.json.tmp").exists());
